@@ -16,7 +16,13 @@ from app.api.deps import (
     can_view_all_cases,
     require_permissions,
 )
-from app.core.errors import AppError, NotFoundError, ValidationError
+from app.core.errors import (
+    AppError,
+    ConflictError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationError,
+)
 from app.core.pagination import Page, PageParams, page_params
 from app.models.audit import AuditLog, CaseTimelineEvent
 from app.models.case import Case, CaseAssignment, CaseDocument, CaseNote, CaseStatusHistory
@@ -112,6 +118,7 @@ def case_filters(
     office_staff_id: uuid.UUID | None = Query(None),
     unassigned: bool | None = Query(None),
     awaiting_office: bool | None = Query(None),
+    unclaimed_office: bool | None = Query(None),
     my_desk: bool | None = Query(None),
     include_archived: bool = Query(
         False,
@@ -147,6 +154,7 @@ def case_filters(
         office_staff_id=office_staff_id,
         unassigned=unassigned,
         awaiting_office=awaiting_office,
+        unclaimed_office=unclaimed_office,
         my_desk=my_desk,
         include_archived=include_archived,
         tat_state=tat_state_filter,
@@ -205,7 +213,10 @@ async def export_cases(
     """Export exactly what the current filters select."""
     warning_hours, _ = await _display_settings(session)
     statement = case_service.build_case_query(
-        filters, user=user, view_all=can_view_all_cases(user)
+        filters,
+        user=user,
+        view_all=can_view_all_cases(user),
+        archive_before=None if filters.include_archived else await case_service.archive_cutoff(session),
     ).order_by(Case.received_at.desc())
     result = await session.execute(statement)
     cases = list(result.unique().scalars().all())
@@ -620,16 +631,37 @@ async def review_case(
     target = CaseStatus.VERIFIED if payload.approve else CaseStatus.CORRECTION_REQUIRED
     if not payload.approve and not payload.comment:
         raise ValidationError("A reason is required when returning a case for correction.")
-    await case_service.change_status(
-        session,
-        case,
-        target=target,
-        actor=user,
-        comment=payload.comment,
-        outcome=payload.outcome,
-        report_status=payload.report_status,
-        request=request,
-    )
+    if payload.approve and payload.complete and not (
+        user.is_super_admin or "case.complete" in user.permission_codes
+    ):
+        raise PermissionDeniedError("You do not have permission to complete cases.")
+
+    route = case_workflow.path_to(case.status, target)
+    if route:
+        for idx, step in enumerate(route):
+            is_last = idx == len(route) - 1
+            await case_service.change_status(
+                session,
+                case,
+                target=step,
+                actor=user,
+                comment=payload.comment if is_last else "Moved to review stage",
+                outcome=payload.outcome if is_last else None,
+                report_status=payload.report_status if is_last else None,
+                request=request,
+            )
+    else:
+        await case_service.change_status(
+            session,
+            case,
+            target=target,
+            actor=user,
+            comment=payload.comment,
+            outcome=payload.outcome,
+            report_status=payload.report_status,
+            request=request,
+        )
+
     case_form = await form_service.get_case_form(session, case, create_if_missing=False)
     if case_form is not None:
         from app.models.enums import CaseFormStatus
@@ -638,14 +670,32 @@ async def review_case(
             CaseFormStatus.APPROVED if payload.approve else CaseFormStatus.CORRECTION_REQUIRED
         )
         case_form.correction_remark = None if payload.approve else payload.comment
+
+    if payload.approve and payload.complete:
+        await case_service.change_status(
+            session,
+            case,
+            target=CaseStatus.COMPLETED,
+            actor=user,
+            comment=payload.comment or "Approved and marked complete",
+            report_status=payload.report_status,
+            request=request,
+        )
+
     await activity_service.log(
         session,
         user=user,
         action=(
-            ActivityAction.CASE_APPROVED if payload.approve else ActivityAction.CORRECTION_REQUESTED
+            ActivityAction.CASE_COMPLETED
+            if payload.approve and payload.complete
+            else ActivityAction.CASE_APPROVED
+            if payload.approve
+            else ActivityAction.CORRECTION_REQUESTED
         ),
         summary=(
-            f"Approved case {case.case_number}"
+            f"Approved and completed case {case.case_number}"
+            if payload.approve and payload.complete
+            else f"Approved case {case.case_number}"
             if payload.approve
             else f"Returned case {case.case_number} for correction"
         ),
@@ -657,7 +707,15 @@ async def review_case(
         request=request,
     )
     await session.commit()
-    return Message(message="Case approved." if payload.approve else "Case returned for correction.")
+    return Message(
+        message=(
+            "Case approved and completed."
+            if payload.approve and payload.complete
+            else "Case approved."
+            if payload.approve
+            else "Case returned for correction."
+        )
+    )
 
 
 @router.post("/bulk-status", response_model=Message)
@@ -751,6 +809,52 @@ async def case_audit(
 # --------------------------------------------------------------------------- #
 # Form
 # --------------------------------------------------------------------------- #
+def _form_lock_reason(case: Case, case_form, user: User) -> str | None:
+    """Determine why the signed-in user cannot edit this case form, or None."""
+    from app.models.enums import CLOSED_STATUSES, CaseFormStatus
+
+    if case_form.status == CaseFormStatus.APPROVED:
+        return "This report has been approved and can no longer be edited."
+    if case.status in CLOSED_STATUSES:
+        return (
+            f"This case is {status_label(case.status)}, so its form is now "
+            "read-only. Reopen the case to make changes."
+        )
+    if user.is_super_admin:
+        return None
+
+    perms = user.permission_codes
+    has_edit_perm = (
+        "case.edit" in perms
+        or "case.process_office" in perms
+        or (case.category == CaseCategory.INVESTIGATION and "investigation.edit" in perms)
+        or (case.category == CaseCategory.DEATH_CLAIM and "death_claim.edit" in perms)
+    )
+    if not has_edit_perm:
+        return "Your role has read-only access to review this form."
+
+    # A field investigator owns edits up to submission (or after a correction
+    # return); once submitted to office/review, only office/admin edits.
+    if (
+        "case.edit" not in perms
+        and "case.process_office" not in perms
+        and case.status
+        in {
+            CaseStatus.REPORT_SUBMITTED,
+            CaseStatus.AWAITING_OFFICE_ASSIGNMENT,
+            CaseStatus.OFFICE_PROCESSING,
+            CaseStatus.UNDER_REVIEW,
+            CaseStatus.QUALITY_CHECK,
+            CaseStatus.VERIFIED,
+        }
+    ):
+        return (
+            "This report has been submitted to the back office. "
+            "Editing reopens only if returned for correction."
+        )
+    return None
+
+
 @router.get("/{case_id}/form", response_model=CaseFormOut)
 async def get_form(case_id: uuid.UUID, session: DbSession, user: ViewUser) -> CaseFormOut:
     case = await _load_case(session, case_id, user)
@@ -762,18 +866,7 @@ async def get_form(case_id: uuid.UUID, session: DbSession, user: ViewUser) -> Ca
             "Administration → Form Templates."
         )
     await session.commit()
-    from app.models.enums import CLOSED_STATUSES, CaseFormStatus
-
-    # A form is editable only while both the form and the case are open. A
-    # case that arrived Completed in the client's file is history, not work.
-    locked_reason: str | None = None
-    if case_form.status == CaseFormStatus.APPROVED:
-        locked_reason = "This report has been approved and can no longer be edited."
-    elif case.status in CLOSED_STATUSES:
-        locked_reason = (
-            f"This case is {status_label(case.status)}, so its form is now "
-            "read-only. Reopen the case to make changes."
-        )
+    locked_reason = _form_lock_reason(case, case_form, user)
 
     template = case_form.template
     return CaseFormOut(
@@ -815,10 +908,18 @@ async def save_form(
     session: DbSession,
     user: ViewUser,
 ) -> SaveFormResponse:
+    from app.models.enums import CLOSED_STATUSES, CaseFormStatus
+
     case = await _load_case(session, case_id, user)
     case_form = await form_service.get_case_form(session, case)
     if case_form is None:
         raise NotFoundError("This case has no form template attached.")
+
+    lock_reason = _form_lock_reason(case, case_form, user)
+    if lock_reason is not None:
+        if case_form.status == CaseFormStatus.APPROVED or case.status in CLOSED_STATUSES:
+            raise ConflictError(lock_reason)
+        raise PermissionDeniedError(lock_reason)
 
     saved, missing = await form_service.save_values(
         session,
@@ -829,36 +930,58 @@ async def save_form(
         submit=payload.submit,
         request=request,
     )
-    if payload.submit and case.status != CaseStatus.REPORT_SUBMITTED:
+    if payload.submit:
         if case.outcome is None:
             # save_values normally lifts the verdict off the form; reaching
             # here means the template has no verdict field at all.
             raise ValidationError(
                 form_service.missing_outcome_hint(case_form.template)
             )
-        # The machine moves one step at a time so a case cannot skip review.
-        # An investigator pressing Submit should not have to know the
-        # intermediate names, so walk the legal route instead of refusing the
-        # jump with "Cannot move from Assigned to Submitted by Investigator".
-        route = case_workflow.path_to(case.status, CaseStatus.REPORT_SUBMITTED)
-        if not route:
-            raise ValidationError(
-                f"A case that is {status_label(case.status)} cannot be "
-                "submitted as a report."
-            )
-        for step in route:
-            await case_service.change_status(
-                session,
-                case,
-                target=step,
-                actor=user,
-                comment=(
-                    "Investigation form submitted"
-                    if step == CaseStatus.REPORT_SUBMITTED
-                    else "Advanced by form submission"
-                ),
-                request=request,
-            )
+        if case.status in {CaseStatus.AWAITING_OFFICE_ASSIGNMENT, CaseStatus.OFFICE_PROCESSING}:
+            submit_target = CaseStatus.UNDER_REVIEW
+        elif case.status in {
+            CaseStatus.REPORT_SUBMITTED,
+            CaseStatus.UNDER_REVIEW,
+            CaseStatus.QUALITY_CHECK,
+            CaseStatus.VERIFIED,
+        }:
+            submit_target = case.status
+        else:
+            submit_target = CaseStatus.REPORT_SUBMITTED
+
+        if case.status != submit_target:
+            route = case_workflow.path_to(case.status, submit_target)
+            if not route:
+                raise ValidationError(
+                    f"A case that is {status_label(case.status)} cannot be "
+                    "submitted as a report."
+                )
+            for step in route:
+                await case_service.change_status(
+                    session,
+                    case,
+                    target=step,
+                    actor=user,
+                    comment=(
+                        "Office report submitted for review"
+                        if step == CaseStatus.UNDER_REVIEW
+                        else "Investigation form submitted"
+                        if step == CaseStatus.REPORT_SUBMITTED
+                        else "Advanced by form submission"
+                    ),
+                    request=request,
+                )
+            if submit_target == CaseStatus.REPORT_SUBMITTED:
+                from app.models.enums import AssignmentStage, AssignmentState
+                from app.services import case_stage_service
+
+                await case_service.close_stage_assignments(
+                    session,
+                    case_id=case.id,
+                    stage=AssignmentStage.FIELD_INVESTIGATION,
+                    state=AssignmentState.COMPLETED,
+                )
+                await case_stage_service._notify_office_queue(session, case)
     await activity_service.log(
         session,
         user=user,

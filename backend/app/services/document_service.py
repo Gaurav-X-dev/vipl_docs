@@ -30,6 +30,7 @@ from app.services.case_workflow import status_label
 from app.utils.dates import format_date, utcnow
 from app.utils.files import (
     build_stored_name,
+    compress_image_payload,
     dated_subdir,
     relative_to_storage,
     resolve_storage_path,
@@ -75,6 +76,9 @@ async def upload_evidence(
     request: Request | None = None,
 ) -> CaseDocument:
     extension, resolved_type = validate_evidence_upload(filename, content_type, payload)
+    extension, resolved_type, payload = compress_image_payload(
+        extension, resolved_type, payload, max_dimension=1400, quality=80
+    )
 
     display_name = safe_filename(filename)
     result = await session.execute(
@@ -185,6 +189,39 @@ async def active_template(
 # --------------------------------------------------------------------------- #
 # Generation
 # --------------------------------------------------------------------------- #
+async def _case_evidence_photos(session: AsyncSession, case_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Uploaded image evidence belonging to this case, ordered chronologically."""
+    result = await session.execute(
+        select(CaseDocument)
+        .where(
+            CaseDocument.case_id == case_id,
+            CaseDocument.content_type.ilike("image/%"),
+        )
+        .order_by(CaseDocument.created_at.asc())
+    )
+    photos: list[dict[str, Any]] = []
+    for doc in result.scalars().all():
+        path = resolve_storage_path(doc.relative_path)
+        if not path.exists():
+            continue
+        geo = (
+            f"{float(doc.geo_latitude):.5f}, {float(doc.geo_longitude):.5f}"
+            if doc.geo_latitude is not None and doc.geo_longitude is not None
+            else None
+        )
+        photos.append(
+            {
+                "path": path,
+                "display_name": doc.display_name,
+                "category": doc.category.value if doc.category else None,
+                "description": doc.description,
+                "geo": geo,
+                "captured_at": format_date(doc.captured_at) if doc.captured_at else None,
+            }
+        )
+    return photos
+
+
 async def generate_document(
     session: AsyncSession,
     case: Case,
@@ -209,6 +246,7 @@ async def generate_document(
     template = await active_template(session, case.company_id, case.case_type_id)
     case_form = await form_service.get_case_form(session, case, create_if_missing=False)
     settings_map = await settings_service.as_dict(session)
+    evidence_photos = await _case_evidence_photos(session, case.id)
     context = build_context(
         case,
         case_form,
@@ -238,6 +276,7 @@ async def generate_document(
             resolve_storage_path(template.tagged_path),
             context,
             output_dir / stored_name,
+            evidence_photos=evidence_photos,
         )
         used_client_template = True
     else:
@@ -249,6 +288,7 @@ async def generate_document(
                 resolve_storage_path(template.tagged_path),
                 context,
                 output_dir / f"{stem}_interim.docx",
+                evidence_photos=evidence_photos,
             )
             converted = pdf_renderer.convert_docx(interim, output_dir)
             interim.unlink(missing_ok=True)
@@ -256,7 +296,16 @@ async def generate_document(
                 path = converted.rename(output_dir / stored_name)
                 used_client_template = True
         if path is None:
-            path = _render_fallback_pdf(case, context, output_dir / stored_name)
+            if not context.get("__form_sections__"):
+                context["__form_sections__"] = await build_form_sections_for_pdf(
+                    session, case, case_form=case_form
+                )
+            path = _render_fallback_pdf(
+                case,
+                context,
+                output_dir / stored_name,
+                evidence_photos=evidence_photos,
+            )
 
     payload = path.read_bytes()
     # The client files reports by the person they are about, so the subject's
@@ -336,7 +385,13 @@ def _no_docx_message(template: DocumentTemplate | None, case: Case) -> str:
     )
 
 
-def _render_fallback_pdf(case: Case, context: dict[str, Any], output_path: Path) -> Path:
+def _render_fallback_pdf(
+    case: Case,
+    context: dict[str, Any],
+    output_path: Path,
+    *,
+    evidence_photos: list[dict[str, Any]] | None = None,
+) -> Path:
     """Self-contained PDF used when the client's DOCX cannot be rendered."""
     header_rows = [
         ("Case number", case.case_number),
@@ -428,16 +483,29 @@ def _render_fallback_pdf(case: Case, context: dict[str, Any], output_path: Path)
         ),
         header_rows=header_rows,
         sections=sections,
+        summary_badges=[
+            ("Case Number", case.case_number),
+            ("Outcome", str(context.get("outcome") or "Pending")),
+            ("Turnaround Time", str(context.get("tat_days") or "-")),
+            ("Report Status", str(context.get("report_status") or status_label(case.status))),
+        ],
+        photos=evidence_photos,
         footer_note=(
-            "This report was generated by the Investigation Management System. "
+            "This report was generated by the VIPL Investigation Management System. "
             "Contents are confidential and intended solely for the commissioning client."
         ),
     )
 
 
-async def build_form_sections_for_pdf(session: AsyncSession, case: Case) -> list[dict[str, Any]]:
+async def build_form_sections_for_pdf(
+    session: AsyncSession,
+    case: Case,
+    *,
+    case_form: Any = None,
+) -> list[dict[str, Any]]:
     """Render the dynamic form into PDF-ready section blocks."""
-    case_form = await form_service.get_case_form(session, case, create_if_missing=False)
+    if case_form is None:
+        case_form = await form_service.get_case_form(session, case, create_if_missing=False)
     if case_form is None or case_form.template is None:
         return []
     values = {row.field_key: row for row in case_form.values}

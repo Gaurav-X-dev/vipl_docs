@@ -301,11 +301,18 @@ async def _completion_percent(
     if not fields:
         return 0
     result = await session.execute(
-        select(CaseFieldValue.field_key, CaseFieldValue.value_text).where(
-            CaseFieldValue.case_form_id == case_form.id
-        )
+        select(
+            CaseFieldValue.field_key,
+            CaseFieldValue.value_text,
+            CaseFieldValue.value_json,
+        ).where(CaseFieldValue.case_form_id == case_form.id)
     )
-    filled = {key for key, value in result.all() if value not in (None, "")}
+    filled = {
+        key
+        for key, value_text, value_json in result.all()
+        if value_text not in (None, "")
+        or (value_json is not None and value_json not in ([], {}))
+    }
     relevant = set(fields)
     return int(round(100 * len(filled & relevant) / max(1, len(relevant))))
 
@@ -340,8 +347,27 @@ def _validate_value(field: FormField, raw: Any) -> tuple[str | None, Any]:
     if field.field_type in {FieldType.TABLE, FieldType.MULTI_SELECT}:
         if raw in (None, ""):
             return None, None
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            if stripped.startswith(("[", "{")):
+                try:
+                    raw = json.loads(stripped)
+                except ValueError as exc:
+                    raise ValidationError(f"{field.label}: invalid structured list.") from exc
+            elif field.field_type == FieldType.MULTI_SELECT:
+                raw = [part.strip() for part in stripped.split(",") if part.strip()]
         if not isinstance(raw, (list, dict)):
             raise ValidationError(f"{field.label}: expected a list of rows.")
+        if isinstance(raw, list) and not raw:
+            return None, None
+        if field.field_type == FieldType.TABLE and isinstance(raw, list):
+            has_content = any(
+                isinstance(row, dict)
+                and any(clean(v) not in (None, "") for v in row.values())
+                for row in raw
+            )
+            if not has_content:
+                return None, None
         return None, raw
 
     text = clean(raw) if raw is not None else ""
@@ -370,12 +396,23 @@ def _validate_value(field: FormField, raw: Any) -> tuple[str | None, Any]:
         if text not in allowed:
             raise ValidationError(f"{field.label}: '{text}' is not one of the allowed options.")
 
-    if field.field_type == FieldType.YES_NO_NA and text.upper() not in {
-        "YES",
-        "NO",
-        "NA",
-    }:
-        raise ValidationError(f"{field.label}: must be YES, NO or NA.")
+    if field.field_type == FieldType.YES_NO_NA:
+        normalized_yn = text.strip().upper()
+        if normalized_yn in {"YES", "Y"}:
+            return "Yes", None
+        if normalized_yn in {"NO", "N"}:
+            return "No", None
+        if normalized_yn in {"NA", "N/A", "NOT APPLICABLE"}:
+            return "NA", None
+        raise ValidationError(f"{field.label}: must be Yes, No or NA.")
+
+    if field.field_type == FieldType.EMAIL and "@" not in text:
+        raise ValidationError(f"{field.label}: enter a valid email address.")
+
+    if field.field_type == FieldType.PHONE:
+        digits = [ch for ch in text if ch.isdigit()]
+        if not (7 <= len(digits) <= 15):
+            raise ValidationError(f"{field.label}: enter a valid phone number.")
 
     return text, None
 
@@ -461,7 +498,18 @@ async def save_values(
 
     await session.flush()
 
-    value_map = {key: row.value_text for key, row in existing.items()}
+    value_map = {
+        key: (
+            row.value_text
+            if row.value_text not in (None, "")
+            else (
+                json.dumps(row.value_json, ensure_ascii=False)
+                if row.value_json is not None and row.value_json not in ([], {})
+                else None
+            )
+        )
+        for key, row in existing.items()
+    }
     missing = missing_required(template, value_map)
     case_form.completion_percent = await _completion_percent(session, case_form, template)
 
@@ -502,17 +550,18 @@ async def save_values(
     elif case_form.status in {CaseFormStatus.DRAFT, CaseFormStatus.CORRECTION_REQUIRED}:
         case_form.status = CaseFormStatus.IN_PROGRESS
 
-    if case.status == CaseStatus.ASSIGNED and saved:
-        # The first save is the investigator starting work. Record it like any
+    if case.status in {CaseStatus.IMPORTED, CaseStatus.UNASSIGNED, CaseStatus.ASSIGNED} and saved:
+        # The first save is staff/investigator starting work. Record it like any
         # other status change — a move with no history row is a hole in the
         # case's own account of itself.
+        prev_status = case.status
         case.status = CaseStatus.WIP
         if case.started_at is None:
             case.started_at = utcnow()
         session.add(
             CaseStatusHistory(
                 case_id=case.id,
-                previous_status=CaseStatus.ASSIGNED,
+                previous_status=prev_status,
                 new_status=CaseStatus.WIP,
                 changed_by_id=actor.id,
                 comment="Work started on the investigation form",
@@ -523,7 +572,7 @@ async def save_values(
             case_id=case.id,
             event_type="CASE_STATUS_CHANGED",
             summary="Work in progress",
-            detail="The investigator began filling the form.",
+            detail="Form work began on this case.",
             actor=actor,
             icon="play",
         )

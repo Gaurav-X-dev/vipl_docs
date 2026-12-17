@@ -39,6 +39,33 @@ import type {
   ImportTemplate,
 } from "../types";
 
+const FIELD_TYPE_LABELS: Record<string, string> = {
+  TEXT: "Short text",
+  TEXTAREA: "Long answer",
+  DATE: "Date",
+  PHONE: "Phone number",
+  NUMBER: "Number",
+  SELECT: "Dropdown",
+  MULTI_SELECT: "Multi-select",
+  CHECKBOX: "Checkbox",
+  YES_NO_NA: "Yes / No / NA",
+  RADIO: "Single choice",
+  TABLE: "Table grid",
+  IMAGE: "Photo upload",
+  HEADING: "Section heading",
+};
+
+const humanizeKey = (raw?: string | null) =>
+  (raw || "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase()) || "—";
+
+const cleanClientFormat = (raw?: string | null) => {
+  if (!raw) return "Standard form";
+  const base = raw.split(/[/\\]/).pop() || raw;
+  return base.replace(/\.(docx|doc)$/i, "").trim() || "Standard form";
+};
+
 export default function Templates() {
   const { can } = useAuth();
   const [tab, setTab] = useState("forms");
@@ -145,7 +172,7 @@ function FormTemplatesTab({ canManage }: { canManage: boolean }) {
                   <th>Case type</th>
                   <th>Version</th>
                   <th>Structure</th>
-                  <th>Source document</th>
+                  <th>Client format</th>
                   <th>Status</th>
                   <th aria-label="Actions" />
                 </tr>
@@ -155,7 +182,6 @@ function FormTemplatesTab({ canManage }: { canManage: boolean }) {
                   <tr key={t.id}>
                     <td>
                       <b>{t.name}</b>
-                      <small>{t.code}</small>
                     </td>
                     <td>{t.company_name || "—"}</td>
                     <td>{t.case_type_name || "—"}</td>
@@ -166,7 +192,7 @@ function FormTemplatesTab({ canManage }: { canManage: boolean }) {
                       </small>
                     </td>
                     <td className="aliases">
-                      <small>{t.source_document || "Created in app"}</small>
+                      <small>{cleanClientFormat(t.source_document)}</small>
                     </td>
                     <td>
                       <Status value={t.is_active ? "ACTIVE" : "INACTIVE"} />
@@ -225,10 +251,10 @@ function FormTemplatesTab({ canManage }: { canManage: boolean }) {
                         {field.is_required && <i> *</i>}
                       </span>
                       <small>
-                        {field.field_type.toLowerCase()}
-                        {field.source === "BANK_SUPPLIED" && " · bank supplied"}
-                        {field.document_mapping &&
-                          ` · {{ ${field.document_mapping} }}`}
+                        {FIELD_TYPE_LABELS[field.field_type] ||
+                          field.field_type.toLowerCase()}
+                        {field.source === "BANK_SUPPLIED" &&
+                          " · Pre-filled from Excel"}
                       </small>
                     </li>
                   ))}
@@ -464,7 +490,7 @@ function DocumentTemplatesTab({ canManage }: { canManage: boolean }) {
               label="Word file"
               required
               span={2}
-              hint="A .docx already containing {{ placeholders }} is usable immediately."
+              hint="Upload the insurer's Word (.docx) format template used to generate final reports."
             >
               <>
                 <input
@@ -516,7 +542,7 @@ function ImportMappingTab() {
       {query.data.map((template) => (
         <Card
           key={template.id}
-          title={`${template.name} (${template.code})`}
+          title={template.name}
           action={
             template.is_default ? <Status value="DEFAULT" /> : undefined
           }
@@ -527,17 +553,22 @@ function ImportMappingTab() {
           <div className="key-facts">
             <span>
               <small>Header row</small>
-              <b>{template.header_row}</b>
+              <b>Row {template.header_row}</b>
             </span>
             <span>
               <small>Duplicate key</small>
-              <b>{(template.duplicate_key_fields ?? []).join(" + ") || "—"}</b>
+              <b>
+                {(template.duplicate_key_fields ?? [])
+                  .map(humanizeKey)
+                  .join(" + ") || "—"}
+              </b>
             </span>
             <span>
               <small>Fallback key</small>
               <b>
-                {(template.fallback_duplicate_key_fields ?? []).join(" + ") ||
-                  "—"}
+                {(template.fallback_duplicate_key_fields ?? [])
+                  .map(humanizeKey)
+                  .join(" + ") || "—"}
               </b>
             </span>
           </div>
@@ -546,7 +577,7 @@ function ImportMappingTab() {
               <thead>
                 <tr>
                   <th>Excel column</th>
-                  <th>Internal field</th>
+                  <th>Saved as</th>
                   <th>Type</th>
                   <th>Required</th>
                   <th>Also accepted</th>
@@ -558,9 +589,7 @@ function ImportMappingTab() {
                     <td>
                       <b>{m.source_column}</b>
                     </td>
-                    <td>
-                      <code>{m.target_field}</code>
-                    </td>
+                    <td>{humanizeKey(m.target_field)}</td>
                     <td>{m.data_type}</td>
                     <td>{m.is_required ? "Yes" : "No"}</td>
                     <td className="aliases">

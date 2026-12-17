@@ -18,7 +18,7 @@ from app.core.security import decode_token
 from app.db.session import get_db
 from app.models.rbac import Role
 from app.models.user import User, UserSession
-from app.utils.dates import utcnow
+from app.utils.dates import ensure_utc, utcnow
 
 bearer_scheme = HTTPBearer(auto_error=False, description="JWT access token")
 
@@ -63,6 +63,9 @@ async def get_current_user(
             error_code="account_disabled",
         )
 
+    now = utcnow()
+    needs_commit = False
+
     session_id = payload.get("sid")
     if session_id:
         session_row = await session.get(UserSession, uuid.UUID(str(session_id)))
@@ -70,12 +73,21 @@ async def get_current_user(
             raise AuthenticationError(
                 "This session has been signed out.", error_code="session_ended"
             )
-        session_row.last_seen_at = utcnow()
+        last_seen = ensure_utc(session_row.last_seen_at)
+        if last_seen is None or (now - last_seen).total_seconds() >= 15:
+            session_row.last_seen_at = now
+            needs_commit = True
         request.state.session_id = session_row.id
 
-    # Any authenticated request counts as activity for the online indicator.
-    user.last_activity_at = utcnow()
-    await session.commit()
+    # Any authenticated request counts as activity for the online indicator,
+    # throttled to avoid SQLite write-lock contention during bulk operations.
+    last_activity = ensure_utc(user.last_activity_at)
+    if last_activity is None or (now - last_activity).total_seconds() >= 15:
+        user.last_activity_at = now
+        needs_commit = True
+
+    if needs_commit:
+        await session.commit()
 
     request.state.user_id = user.id
     return user

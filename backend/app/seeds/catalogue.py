@@ -93,6 +93,13 @@ COMPANIES: tuple[CompanySeed, ...] = (
         CompanyType.INSURANCE,
         ("SUD", "SUD Life", "Star Union", "Star Union Dai-ichi"),
     ),
+    CompanySeed(
+        "MAHINDRA",
+        "Mahindra Insurance Brokers Limited",
+        "Mahindra",
+        CompanyType.INSURANCE,
+        ("Mahindra", "Mahindra Insurance", "Mahindra Life"),
+    ),
 )
 
 
@@ -127,10 +134,11 @@ CASE_TYPES: tuple[CaseTypeSeed, ...] = (
             "Project Verification",
             "Physical Verification",
             "Post Verification",
-            # Bandhan and Canara HSBC both file these against their
-            # pre-issuance form; scoped so "Post Issuance" does not become a
-            # global synonym for its own opposite.
+            "HR Post Verification",
+            "Medical Verification",
+            # Bandhan, Bajaj and Canara HSBC file these against their pre-issuance form.
             "BANDHAN:Post Issuance",
+            "BAJAJ:Post Issuance",
             "HSBC:Post Issuance",
         ),
         display_order=10,
@@ -144,6 +152,7 @@ CASE_TYPES: tuple[CaseTypeSeed, ...] = (
             "Pre Claim",
             "Pre-Claim",
             "Preclaim",
+            "Pre Claim Full Investigation",
             "Early Claim",
             # Each insurer's own word for the work its one form covers.
             "PNBMET:Retail",
@@ -206,7 +215,13 @@ CASE_TYPES: tuple[CaseTypeSeed, ...] = (
         "Medical Seeding / Mystery Shopping",
         CaseCategory.INVESTIGATION,
         "Integrity check of a diagnostic centre using a seeded candidate.",
-        ("Medical Seeding", "Mystery Shopping", "Mistry Shopping", "Seeding"),
+        (
+            "Medical Seeding",
+            "Doctor Seeding",
+            "Mystery Shopping",
+            "Mistry Shopping",
+            "Seeding",
+        ),
         default_tat_days=10,
         display_order=70,
     ),
@@ -220,18 +235,42 @@ CASE_TYPES: tuple[CaseTypeSeed, ...] = (
             "Death",
             "Claim Investigation",
             "Complete Investigation",
+            "Full Investigation",
+            "Detailed Investigation",
             # The pendency sheet's own vocabulary. "Claim" alone is what most
             # of its rows say; DC is the agency's shorthand for death claim.
             "Claim",
             "DC",
             "DC Verification",
+            "DC Cancellation",
             "Health Claim",
+            "Post Claim",
+            "Wega Claim",
+            "GST Check",
+            "Medical Paper Verification",
+            "Suspicious Case",
+            "Recovery",
+            "Profile Check ( Claim )",
+            "Profile Check Claim",
+            # Mini / sub-investigations and document checks in the daily sheet.
+            "Mini Investigation",
+            "Mini Investigation ( Claim )",
+            "Mini Investigation/PMJJY",
+            "Mini Varification",
+            "Mini Verification",
+            "Document Procurement",
+            "Document Procure",
+            "Document Pickup",
+            "Document Check",
+            "Document Verification",
             # A government life scheme, so still a death claim.
             "PMJJY",
+            "PMJJY ( DC Verification )",
             "PMJJBY",
-            # Not investigations in themselves, but there is no separate form
-            # for them and the sheet tracks them against the same case.
-            "Document Procurement",
+            # Insurer-scoped post verification & runner boy labels in claims sheet.
+            "ICICI:Post Verification",
+            "ICICI:Post Varification",
+            "ICICI:Post Verification Check",
             "KOTAK:Runner Boy",
         ),
         default_tat_days=21,
@@ -242,7 +281,12 @@ CASE_TYPES: tuple[CaseTypeSeed, ...] = (
         "Death Claim – Field Triggered Investigation",
         CaseCategory.DEATH_CLAIM,
         "Lighter field-triggered claim investigation (FTI).",
-        ("FTI", "Field Triggered Investigation", "FTI Death Claim"),
+        (
+            "FTI",
+            "Claim ( FTI )",
+            "Field Triggered Investigation",
+            "FTI Death Claim",
+        ),
         default_tat_days=14,
         display_order=20,
     ),
@@ -279,6 +323,20 @@ class ColumnSeed:
 
 IMPORT_COLUMNS: tuple[ColumnSeed, ...] = (
     ColumnSeed(
+        "Sr. No.",
+        "serial_no",
+        "text",
+        False,
+        ("Sr No", "Sr.No.", "S.No", "S No", "Serial No"),
+    ),
+    ColumnSeed(
+        "Agency",
+        "external_reference",
+        "text",
+        False,
+        ("Agency Name", "Vendor", "Source Agency"),
+    ),
+    ColumnSeed(
         "Co. Name",
         "company_code",
         "text",
@@ -302,7 +360,7 @@ IMPORT_COLUMNS: tuple[ColumnSeed, ...] = (
         "krn_no",
         "text",
         False,
-        ("KRN", "Key Reference Number", "KRN Number", "Reference No"),
+        ("KRN No.", "KRN", "Key Reference Number", "KRN Number", "Reference No"),
     ),
     ColumnSeed(
         "Policy Number",
@@ -340,8 +398,9 @@ IMPORT_COLUMNS: tuple[ColumnSeed, ...] = (
         "import_remark",
         "text",
         False,
-        ("Remark", "Remarks", "ADD IO ID", "Remark/ADD IO II"),
+        ("Remark", "Remark (1)", "Remarks", "ADD IO ID", "Remark/ADD IO II"),
     ),
+    ColumnSeed("Report", "report_flag", "text", False, ("Report Type", "Portal Status")),
     ColumnSeed("Pin Code", "pin_code", "text", False, ("Pincode", "PIN", "Pin")),
     ColumnSeed("Report Date", "report_date", "date", False, ("Rep Date", "Rep. Date")),
     ColumnSeed(
@@ -357,6 +416,13 @@ IMPORT_COLUMNS: tuple[ColumnSeed, ...] = (
         "text",
         False,
         ("Report Prepared By", "Prepared By", "Report Prep B"),
+    ),
+    ColumnSeed(
+        "RC Name",
+        "rc_name",
+        "text",
+        False,
+        ("RC NAME", "RC", "Coordinator"),
     ),
     # Extras accepted when the client sends a wider file.
     ColumnSeed("Address", "address", "text", False, ("Full Address", "LA Address")),

@@ -6,12 +6,13 @@ import uuid
 from datetime import date, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import DbSession, require_permissions
-from app.core.errors import ConflictError, NotFoundError, ValidationError
+from app.api.deps import CurrentUser, DbSession, require_permissions
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError, ValidationError
 from app.core.pagination import Page, PageParams, page_params, paginate
 from app.core.security import generate_temporary_password
 from app.models.case import Case
@@ -36,11 +37,13 @@ from app.schemas.staff import (
     LeaveDecision,
     LeaveIn,
     LeaveOut,
+    StaffActiveHistoryOut,
     StaffCreate,
     StaffDetailOut,
     StaffOut,
     StaffPerformanceOut,
     StaffStatusOut,
+    StaffSummaryOut,
     StaffUpdate,
 )
 from app.services import (
@@ -51,6 +54,7 @@ from app.services import (
     staff_service,
 )
 from app.utils.dates import utcnow
+from app.utils.files import resolve_storage_path
 
 router = APIRouter(prefix="/staff", tags=["Staff"])
 hr_router = APIRouter(prefix="/hr", tags=["HR"])
@@ -81,6 +85,14 @@ async def staff_status(
     return [StaffStatusOut(**row) for row in rows]
 
 
+@router.get("/summary", response_model=StaffSummaryOut)
+async def staff_summary(session: DbSession, user: ViewStaff) -> StaffSummaryOut:
+    """Organization-wide Active / Inactive / Disabled counts across all staff."""
+    timeout = await staff_service.online_timeout(session)
+    await auth_service.sync_idle_inactivity(session, timeout, commit=True)
+    return StaffSummaryOut(**await staff_service.staff_summary_counts(session, timeout))
+
+
 @router.get("", response_model=Page[StaffOut])
 async def list_staff(
     session: DbSession,
@@ -93,8 +105,10 @@ async def list_staff(
     role_code: str | None = Query(None),
     is_active: bool | None = Query(None),
     online: bool | None = Query(None),
+    active_state: str | None = Query(None, pattern="^(ACTIVE|INACTIVE|DISABLED)$"),
 ) -> Page[StaffOut]:
     timeout = await staff_service.online_timeout(session)
+    await auth_service.sync_idle_inactivity(session, timeout, commit=True)
     threshold = utcnow() - timedelta(minutes=timeout)
     statement = staff_service.build_staff_query(
         search=search,
@@ -104,12 +118,17 @@ async def list_staff(
         role_code=role_code,
         is_active=is_active,
         online_only=online,
+        active_state=active_state,
         online_threshold=threshold,
     )
     rows, total = await paginate(session, statement, params)
     workload = await case_service.workload_by_user(session)
+    presence = await staff_service.presence_timestamps_for_users(
+        session, [emp.user_id for emp in rows if emp.user_id is not None]
+    )
     items = [
-        StaffOut(**staff_service.staff_payload(employee, timeout, workload)) for employee in rows
+        StaffOut(**staff_service.staff_payload(employee, timeout, workload, presence))
+        for employee in rows
     ]
     return Page.build(items, total, params)
 
@@ -134,8 +153,14 @@ async def create_staff(
 async def get_staff(employee_id: uuid.UUID, session: DbSession, user: ViewStaff) -> StaffDetailOut:
     employee = await staff_service.get_employee(session, employee_id)
     timeout = await staff_service.online_timeout(session)
+    await auth_service.sync_idle_inactivity(session, timeout, commit=True)
     workload = await case_service.workload_by_user(session)
-    return StaffDetailOut(**staff_service.staff_detail_payload(employee, timeout, workload))
+    presence = (
+        await staff_service.presence_timestamps_for_users(session, [employee.user_id])
+        if employee.user_id is not None
+        else {}
+    )
+    return StaffDetailOut(**staff_service.staff_detail_payload(employee, timeout, workload, presence))
 
 
 @router.patch("/{employee_id}", response_model=Message)
@@ -217,6 +242,90 @@ async def reset_password(
     )
 
 
+@router.post("/{employee_id}/profile-photo", response_model=Message)
+async def upload_profile_photo(
+    employee_id: uuid.UUID,
+    request: Request,
+    session: DbSession,
+    user: EditStaff,
+    file: UploadFile = File(...),
+) -> Message:
+    employee = await staff_service.get_employee(session, employee_id)
+    payload = await file.read()
+    await staff_service.save_staff_document(
+        session,
+        employee,
+        kind="profile_photo",
+        filename=file.filename or "photo.jpg",
+        content_type=file.content_type or "",
+        payload=payload,
+        actor=user,
+        request=request,
+    )
+    await session.commit()
+    return Message(message="Profile photo updated.")
+
+
+@router.get("/{employee_id}/profile-photo")
+async def download_profile_photo(
+    employee_id: uuid.UUID, session: DbSession, user: CurrentUser
+) -> FileResponse:
+    employee = await staff_service.get_employee(session, employee_id)
+    if employee.user_id != user.id and not (
+        user.is_super_admin or "staff.view" in user.permission_codes
+    ):
+        raise PermissionDeniedError("You do not have permission to view this profile photo.")
+    if not employee.profile_photo_path:
+        raise NotFoundError("No profile photo uploaded for this staff member.")
+    path = resolve_storage_path(employee.profile_photo_path)
+    if not path.is_file():
+        raise NotFoundError("Profile photo file could not be found on disk.")
+    return FileResponse(path, filename=path.name)
+
+
+@router.post("/{employee_id}/id-proof", response_model=Message)
+async def upload_id_proof(
+    employee_id: uuid.UUID,
+    request: Request,
+    session: DbSession,
+    user: EditStaff,
+    file: UploadFile = File(...),
+    id_proof_type: str | None = Form(None),
+    id_proof_number: str | None = Form(None),
+) -> Message:
+    employee = await staff_service.get_employee(session, employee_id)
+    payload = await file.read()
+    await staff_service.save_staff_document(
+        session,
+        employee,
+        kind="id_proof",
+        filename=file.filename or "id_proof.jpg",
+        content_type=file.content_type or "",
+        payload=payload,
+        actor=user,
+        request=request,
+    )
+    if id_proof_type is not None and id_proof_type.strip():
+        employee.id_proof_type = id_proof_type.strip()
+    if id_proof_number is not None and id_proof_number.strip():
+        employee.id_proof_number = id_proof_number.strip()
+    await session.commit()
+    return Message(message="ID proof uploaded.")
+
+
+@router.get("/{employee_id}/id-proof")
+async def download_id_proof(
+    employee_id: uuid.UUID, session: DbSession, user: ViewStaff
+) -> FileResponse:
+    employee = await staff_service.get_employee(session, employee_id)
+    if not employee.id_proof_path:
+        raise NotFoundError("No ID proof uploaded for this staff member.")
+    path = resolve_storage_path(employee.id_proof_path)
+    if not path.is_file():
+        raise NotFoundError("ID proof file could not be found on disk.")
+    return FileResponse(path, filename=path.name)
+
+
 @router.get("/{employee_id}/cases", response_model=Page[CaseListItem])
 async def staff_cases(
     employee_id: uuid.UUID,
@@ -239,7 +348,10 @@ async def staff_cases(
             selectinload(Case.case_type),
             selectinload(Case.assigned_to),
         )
-        .where(Case.assigned_to_id == employee.user_id)
+        .where(
+            (Case.assigned_to_id == employee.user_id)
+            | (Case.office_staff_id == employee.user_id)
+        )
     )
     if completed is True:
         statement = statement.where(Case.status == CaseStatus.COMPLETED)
@@ -274,6 +386,20 @@ async def staff_performance(
         full_name=employee.full_name,
         staff_category=employee.staff_category,
         is_online=employee.user.is_online(timeout),
+    )
+
+
+@router.get("/{employee_id}/active-history", response_model=StaffActiveHistoryOut)
+async def staff_active_history(
+    employee_id: uuid.UUID,
+    session: DbSession,
+    user: ViewStaff,
+    limit: int = Query(120, ge=1, le=500),
+) -> StaffActiveHistoryOut:
+    employee = await staff_service.get_employee(session, employee_id)
+    timeout = await staff_service.online_timeout(session)
+    return StaffActiveHistoryOut(
+        **await staff_service.get_active_history(session, employee, timeout, limit=limit)
     )
 
 

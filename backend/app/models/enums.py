@@ -89,6 +89,7 @@ RIP_STATUSES: frozenset[CaseStatus] = frozenset(
         CaseStatus.AWAITING_OFFICE_ASSIGNMENT,
         CaseStatus.OFFICE_PROCESSING,
         CaseStatus.UNDER_REVIEW,
+        CaseStatus.QUALITY_CHECK,
         CaseStatus.CORRECTION_REQUIRED,
     }
 )
@@ -278,6 +279,7 @@ class AuditAction(StrEnum):
     IMPORT_ROLLED_BACK = "IMPORT_ROLLED_BACK"
     STAFF_CREATED = "STAFF_CREATED"
     STAFF_UPDATED = "STAFF_UPDATED"
+    STAFF_ENABLED = "STAFF_ENABLED"
     STAFF_DISABLED = "STAFF_DISABLED"
     CLOCK_IN = "CLOCK_IN"
     CLOCK_OUT = "CLOCK_OUT"
@@ -367,6 +369,10 @@ class ActivityAction(StrEnum):
 
     LOGIN = "LOGIN"
     LOGOUT = "LOGOUT"
+    USER_ACTIVE = "USER_ACTIVE"
+    USER_INACTIVE = "USER_INACTIVE"
+    ACCOUNT_ACTIVE = "ACCOUNT_ACTIVE"
+    ACCOUNT_INACTIVE = "ACCOUNT_INACTIVE"
     CLOCK_IN = "CLOCK_IN"
     CLOCK_OUT = "CLOCK_OUT"
     HEARTBEAT = "HEARTBEAT"
@@ -396,6 +402,10 @@ class ActivityAction(StrEnum):
 ACTIVITY_MODULES: dict[ActivityAction, str] = {
     ActivityAction.LOGIN: "Authentication",
     ActivityAction.LOGOUT: "Authentication",
+    ActivityAction.USER_ACTIVE: "Presence",
+    ActivityAction.USER_INACTIVE: "Presence",
+    ActivityAction.ACCOUNT_ACTIVE: "Staff",
+    ActivityAction.ACCOUNT_INACTIVE: "Staff",
     ActivityAction.CLOCK_IN: "Attendance",
     ActivityAction.CLOCK_OUT: "Attendance",
     ActivityAction.HEARTBEAT: "Session",

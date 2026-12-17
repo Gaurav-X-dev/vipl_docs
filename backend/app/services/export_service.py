@@ -13,13 +13,20 @@ from datetime import date
 from typing import Any
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.utils.dates import format_date, format_datetime, utcnow
 
-HEADER_FILL = PatternFill("solid", fgColor="FFC000")
-HEADER_FONT = Font(bold=True, color="1F2937")
+HEADER_FILL = PatternFill("solid", fgColor="1E2B45")
+HEADER_FONT = Font(bold=True, color="FFFFFF", size=10)
+ALT_ROW_FILL = PatternFill("solid", fgColor="F7F9FC")
+CELL_BORDER = Border(
+    left=Side(style="thin", color="DCE3EF"),
+    right=Side(style="thin", color="DCE3EF"),
+    top=Side(style="thin", color="DCE3EF"),
+    bottom=Side(style="thin", color="DCE3EF"),
+)
 
 
 def _stringify(value: Any) -> Any:
@@ -44,18 +51,26 @@ def to_xlsx(
     sheet.title = sheet_title[:31]
 
     sheet.append(list(headers))
+    sheet.row_dimensions[1].height = 24
     for column_index in range(1, len(headers) + 1):
         cell = sheet.cell(row=1, column=column_index)
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
-        cell.alignment = Alignment(vertical="center")
+        cell.border = CELL_BORDER
+        cell.alignment = Alignment(vertical="center", horizontal="left")
 
-    widths = [len(str(h)) + 2 for h in headers]
-    for row in rows:
+    widths = [len(str(h)) + 4 for h in headers]
+    for row_index, row in enumerate(rows, start=2):
         values = [_stringify(value) for value in row]
         sheet.append(values)
-        for index, value in enumerate(values):
-            widths[index] = min(60, max(widths[index], len(str(value)) + 2))
+        is_alt = row_index % 2 == 1
+        for col_idx, value in enumerate(values, start=1):
+            widths[col_idx - 1] = min(60, max(widths[col_idx - 1], len(str(value)) + 3))
+            cell = sheet.cell(row=row_index, column=col_idx)
+            cell.border = CELL_BORDER
+            cell.alignment = Alignment(vertical="center", wrap_text=False)
+            if is_alt:
+                cell.fill = ALT_ROW_FILL
 
     for index, width in enumerate(widths, start=1):
         sheet.column_dimensions[get_column_letter(index)].width = width
@@ -88,19 +103,20 @@ def filename(prefix: str, extension: str, when: date | None = None) -> str:
 #: fed straight back into their process.
 CASE_EXPORT_HEADERS: tuple[str, ...] = (
     "Case No",
+    "Agency",
     "Co. Name",
     "Case Type",
     "Category",
     "Month",
     "Date",
     "Aging",
-    "KRN No",
+    "KRN No.",
     "Policy Number",
     "Application Number",
+    "Sum Assured",
     "Life_Assured_Name",
     "City",
     "State",
-    "Pin Code",
     "Assign To",
     "Status",
     "Outcome",
@@ -111,6 +127,7 @@ CASE_EXPORT_HEADERS: tuple[str, ...] = (
     "Report Date",
     "Completion Date",
     "Report Prep By",
+    "Pin Code",
     "Remark/ADD IO ID",
 )
 
@@ -118,6 +135,7 @@ CASE_EXPORT_HEADERS: tuple[str, ...] = (
 def case_export_row(case: Any, aging: int | None, tat_state: str) -> list[Any]:
     return [
         case.case_number,
+        case.external_reference or "",
         case.company.short_name if case.company else "",
         case.case_type.name if case.case_type else "",
         case.category.value.replace("_", " ").title(),
@@ -127,10 +145,10 @@ def case_export_row(case: Any, aging: int | None, tat_state: str) -> list[Any]:
         case.krn_no or "",
         case.policy_number or "",
         case.application_number or "",
+        float(case.sum_assured) if case.sum_assured is not None else "",
         case.life_assured_name,
         case.city or "",
         case.state or "",
-        case.pin_code or "",
         case.assigned_to.full_name if case.assigned_to else "",
         case.status.value.replace("_", " ").title(),
         case.outcome.value.title() if case.outcome else "",
@@ -141,6 +159,7 @@ def case_export_row(case: Any, aging: int | None, tat_state: str) -> list[Any]:
         format_date(case.report_date),
         format_date(case.completion_date or case.completed_at),
         case.report_prepared_by or "",
+        case.pin_code or "",
         case.import_remark or "",
     ]
 

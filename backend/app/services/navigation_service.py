@@ -80,7 +80,13 @@ BUCKETS: tuple[tuple[str, str, frozenset[CaseStatus] | None], ...] = (
     (
         "review",
         "Under Review",
-        frozenset({CaseStatus.UNDER_REVIEW, CaseStatus.CORRECTION_REQUIRED}),
+        frozenset(
+            {
+                CaseStatus.UNDER_REVIEW,
+                CaseStatus.QUALITY_CHECK,
+                CaseStatus.CORRECTION_REQUIRED,
+            }
+        ),
     ),
     (
         "completed",
@@ -135,6 +141,11 @@ CATEGORY_BUCKETS: tuple[tuple[str, str, frozenset[CaseStatus] | None], ...] = (
         frozenset({CaseStatus.UNDER_REVIEW}),
     ),
     (
+        "quality_check",
+        "Quality Check",
+        frozenset({CaseStatus.QUALITY_CHECK}),
+    ),
+    (
         "correction",
         "Correction Required",
         frozenset({CaseStatus.CORRECTION_REQUIRED}),
@@ -143,6 +154,11 @@ CATEGORY_BUCKETS: tuple[tuple[str, str, frozenset[CaseStatus] | None], ...] = (
         "completed",
         "Completed",
         frozenset({CaseStatus.VERIFIED, CaseStatus.COMPLETED}),
+    ),
+    (
+        "closed",
+        "Rejected / Cancelled",
+        frozenset({CaseStatus.REJECTED, CaseStatus.CANCELLED}),
     ),
 )
 
@@ -406,12 +422,23 @@ async def sidebar(session: AsyncSession, user: User) -> dict[str, Any]:
 
 async def _my_desk_counts(session: AsyncSession, user: User) -> dict[str, int]:
     """Counts for the "My Cases" group, for whichever desk the user works."""
+    from app.services.case_workflow import FIELD_STAGE_STATUSES
+
+    field_statuses = [s.value for s in FIELD_STAGE_STATUSES]
+    office_statuses = [
+        CaseStatus.REPORT_SUBMITTED.value,
+        CaseStatus.AWAITING_OFFICE_ASSIGNMENT.value,
+        CaseStatus.OFFICE_PROCESSING.value,
+        CaseStatus.UNDER_REVIEW.value,
+        CaseStatus.QUALITY_CHECK.value,
+    ]
+
     field_open = await session.execute(
         select(func.count())
         .select_from(Case)
         .where(
             Case.assigned_to_id == user.id,
-            Case.status.in_([s.value for s in OPEN_STATUSES]),
+            Case.status.in_(field_statuses),
         )
     )
     office_open = await session.execute(
@@ -419,14 +446,41 @@ async def _my_desk_counts(session: AsyncSession, user: User) -> dict[str, int]:
         .select_from(Case)
         .where(
             Case.office_staff_id == user.id,
-            Case.status.in_([s.value for s in OPEN_STATUSES]),
+            Case.status.in_(office_statuses),
         )
     )
-    correction = await session.execute(
+    submitted_tracking = await session.execute(
         select(func.count())
         .select_from(Case)
         .where(
             Case.assigned_to_id == user.id,
+            Case.status.in_(office_statuses),
+        )
+    )
+
+    queue_count = 0
+    perms = user.permission_codes
+    if user.is_super_admin or "case.process_office" in perms or "case.assign_office" in perms:
+        office_queue = await session.execute(
+            select(func.count())
+            .select_from(Case)
+            .where(
+                Case.office_staff_id.is_(None),
+                Case.status.in_(
+                    [
+                        CaseStatus.REPORT_SUBMITTED.value,
+                        CaseStatus.AWAITING_OFFICE_ASSIGNMENT.value,
+                    ]
+                ),
+            )
+        )
+        queue_count = int(office_queue.scalar_one() or 0)
+
+    correction = await session.execute(
+        select(func.count())
+        .select_from(Case)
+        .where(
+            (Case.assigned_to_id == user.id) | (Case.office_staff_id == user.id),
             Case.status == CaseStatus.CORRECTION_REQUIRED,
         )
     )
@@ -435,12 +489,14 @@ async def _my_desk_counts(session: AsyncSession, user: User) -> dict[str, int]:
         .select_from(Case)
         .where(
             (Case.assigned_to_id == user.id) | (Case.office_staff_id == user.id),
-            Case.status.in_([s.value for s in CLOSED_STATUSES]),
+            Case.status.in_([s.value for s in CLOSED_STATUSES] + [CaseStatus.VERIFIED.value]),
         )
     )
     return {
         "field_open": int(field_open.scalar_one() or 0),
         "office_open": int(office_open.scalar_one() or 0),
+        "submitted_tracking": int(submitted_tracking.scalar_one() or 0),
+        "office_queue": queue_count,
         "correction_required": int(correction.scalar_one() or 0),
         "completed": int(completed.scalar_one() or 0),
     }

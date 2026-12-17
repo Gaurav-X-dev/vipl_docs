@@ -41,7 +41,13 @@ from app.schemas.workspace import (
     LiveUserRow,
     SidebarOut,
 )
-from app.services import activity_service, attendance_service, audit_service, navigation_service
+from app.services import (
+    activity_service,
+    attendance_service,
+    audit_service,
+    auth_service,
+    navigation_service,
+)
 from app.services.settings_service import get_int
 from app.utils.dates import utcnow
 
@@ -292,6 +298,7 @@ async def live_users(session: DbSession) -> list[LiveUserRow]:
     real-time observation — nothing here is inferred beyond what was logged.
     """
     timeout = await get_int(session, "staff_online_timeout_minutes", 5)
+    await auth_service.sync_idle_inactivity(session, timeout, commit=True)
     result = await session.execute(
         select(User)
         .where(User.is_active.is_(True), User.login_enabled.is_(True))

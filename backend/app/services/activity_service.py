@@ -14,6 +14,7 @@ user's work over, so the caller owns the transaction and failures are silent.
 
 from __future__ import annotations
 
+import ipaddress
 import uuid
 from datetime import date, datetime
 
@@ -37,6 +38,72 @@ def module_for(action: ActivityAction) -> str:
     return ACTIVITY_MODULES.get(action, "General")
 
 
+def _describe_user_agent(user_agent: str | None) -> str | None:
+    if not user_agent:
+        return None
+    agent = user_agent.lower()
+    platform = next(
+        (
+            name
+            for token, name in (
+                ("windows", "Windows"),
+                ("mac os", "macOS"),
+                ("android", "Android"),
+                ("iphone", "iPhone"),
+                ("ipad", "iPad"),
+                ("linux", "Linux"),
+            )
+            if token in agent
+        ),
+        "Device",
+    )
+    browser = next(
+        (
+            name
+            for token, name in (
+                ("edg/", "Edge"),
+                ("chrome", "Chrome"),
+                ("firefox", "Firefox"),
+                ("safari", "Safari"),
+            )
+            if token in agent
+        ),
+        "Browser",
+    )
+    return f"{browser} on {platform}"
+
+
+def _classify_ip_location(ip_value: str | None) -> str | None:
+    if not ip_value:
+        return None
+    if ip_value in {"127.0.0.1", "::1", "localhost"}:
+        return f"Localhost ({ip_value})"
+    try:
+        parsed = ipaddress.ip_address(ip_value)
+    except ValueError:
+        return f"IP {ip_value}"
+    if parsed.is_loopback:
+        return f"Loopback ({ip_value})"
+    if parsed.is_private:
+        return f"Private LAN ({ip_value})"
+    return f"Network IP ({ip_value})"
+
+
+def _parse_geo_headers(request: Request) -> tuple[float | None, float | None]:
+    raw_lat = request.headers.get("x-geo-latitude")
+    raw_lon = request.headers.get("x-geo-longitude")
+    if not raw_lat or not raw_lon:
+        return None, None
+    try:
+        lat = float(raw_lat)
+        lon = float(raw_lon)
+    except ValueError:
+        return None, None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None, None
+    return round(lat, 5), round(lon, 5)
+
+
 async def log(
     session: AsyncSession,
     *,
@@ -56,15 +123,29 @@ async def log(
 
     session_id: uuid.UUID | None = None
     ip_address: str | None = None
+    device_label: str | None = None
+    location_label: str | None = None
+    geo_latitude: float | None = None
+    geo_longitude: float | None = None
     page: str | None = None
+
     if request is not None:
         session_id = getattr(request.state, "session_id", None)
         forwarded = request.headers.get("x-forwarded-for")
+        real_ip = request.headers.get("x-real-ip")
         if forwarded:
             ip_address = forwarded.split(",")[0].strip()
+        elif real_ip:
+            ip_address = real_ip.strip()
         elif request.client:
             ip_address = request.client.host
         page = str(request.url.path)[:255]
+        device_label = _describe_user_agent(request.headers.get("user-agent"))
+        geo_latitude, geo_longitude = _parse_geo_headers(request)
+        if geo_latitude is not None and geo_longitude is not None:
+            location_label = f"GPS {geo_latitude:.5f}, {geo_longitude:.5f}"
+        else:
+            location_label = _classify_ip_location(ip_address)
 
     entry = UserActivity(
         user_id=user.id,
@@ -80,6 +161,10 @@ async def log(
         entity_label=entity_label[:255] if entity_label else None,
         page=page,
         ip_address=ip_address,
+        device_label=device_label,
+        location_label=location_label,
+        geo_latitude=geo_latitude,
+        geo_longitude=geo_longitude,
         created_at=utcnow(),
     )
     session.add(entry)
@@ -119,6 +204,9 @@ def build_query(
             UserActivity.summary.ilike(needle)
             | UserActivity.entity_label.ilike(needle)
             | UserActivity.user_label.ilike(needle)
+            | UserActivity.ip_address.ilike(needle)
+            | UserActivity.device_label.ilike(needle)
+            | UserActivity.location_label.ilike(needle)
         )
     return query.order_by(UserActivity.created_at.desc())
 

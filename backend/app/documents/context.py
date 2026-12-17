@@ -141,8 +141,8 @@ def build_context(
         for key, value in form_values.items():
             if value is None:
                 continue
-            if isinstance(value, list):
-                context[key] = value
+            if isinstance(value, list) and all(isinstance(item, str) for item in value):
+                context[key] = ", ".join(value)
             else:
                 context[key] = value
 

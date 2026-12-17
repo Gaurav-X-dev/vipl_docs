@@ -366,17 +366,85 @@ async def seed_form_templates(
         existing = (
             (
                 await session.execute(
-                    select(FormTemplate).where(
+                    select(FormTemplate)
+                    .options(
+                        selectinload(FormTemplate.sections).selectinload(FormSection.fields)
+                    )
+                    .where(
                         FormTemplate.company_id == company.id,
                         FormTemplate.case_type_id == case_type.id,
                     )
                 )
             )
+            .unique()
             .scalars()
             .first()
         )
+        if existing is None and definition.code == "ICICI_DISCREET_CHECK":
+            legacy_discreet = (
+                (
+                    await session.execute(
+                        select(FormTemplate)
+                        .options(
+                            selectinload(FormTemplate.sections).selectinload(FormSection.fields)
+                        )
+                        .where(FormTemplate.code == "KOTAK_DISCREET_CHECK")
+                    )
+                )
+                .unique()
+                .scalars()
+                .first()
+            )
+            if legacy_discreet is not None:
+                legacy_discreet.company_id = company.id
+                legacy_discreet.case_type_id = case_type.id
+                existing = legacy_discreet
+
         if existing is not None:
-            continue  # never rewrite a version that live cases may be using
+            existing.code = definition.code
+            existing.name = definition.name
+            existing.description = definition.description
+            existing.source_document = definition.source_document
+            existing_sections = {s.key: s for s in existing.sections}
+            existing_fields = {f.field_key: f for s in existing.sections for f in s.fields}
+            seen: set[str] = set()
+            for section_order, section_def in enumerate(definition.sections):
+                section = existing_sections.get(section_def.key)
+                if section is None:
+                    section = FormSection(
+                        template_id=existing.id,
+                        key=section_def.key,
+                        title=section_def.title,
+                        description=section_def.description,
+                        display_order=section_order,
+                        is_repeatable=section_def.repeatable,
+                    )
+                    session.add(section)
+                    await session.flush()
+                    existing_sections[section_def.key] = section
+                else:
+                    section.title = section_def.title
+                    section.description = section_def.description
+                    section.display_order = section_order
+                    section.is_repeatable = section_def.repeatable
+
+                for field_order, field_def in enumerate(section_def.fields):
+                    if field_def.key in seen:
+                        continue
+                    seen.add(field_def.key)
+                    existing_field = existing_fields.get(field_def.key)
+                    if existing_field is None:
+                        created_field = FormField(
+                            section_id=section.id, **field_def.as_kwargs(field_order)
+                        )
+                        session.add(created_field)
+                        existing_fields[field_def.key] = created_field
+                    else:
+                        kwargs = field_def.as_kwargs(field_order)
+                        existing_field.section_id = section.id
+                        for attr, val in kwargs.items():
+                            setattr(existing_field, attr, val)
+            continue
 
         template = FormTemplate(
             code=definition.code,

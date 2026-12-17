@@ -418,7 +418,7 @@ OFFICE_STAGE_STATUSES: frozenset[CaseStatus] = frozenset(
 
 #: Statuses in which a reviewer owns the case.
 REVIEW_STAGE_STATUSES: frozenset[CaseStatus] = frozenset(
-    {CaseStatus.UNDER_REVIEW, CaseStatus.VERIFIED}
+    {CaseStatus.UNDER_REVIEW, CaseStatus.QUALITY_CHECK, CaseStatus.VERIFIED}
 )
 
 VISIT_STATUS_LABELS: dict[VisitStatus, str] = {

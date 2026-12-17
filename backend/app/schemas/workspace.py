@@ -58,6 +58,8 @@ class NavCategory(BaseModel):
 class MyDeskCounts(BaseModel):
     field_open: int = 0
     office_open: int = 0
+    submitted_tracking: int = 0
+    office_queue: int = 0
     correction_required: int = 0
     completed: int = 0
 
@@ -159,6 +161,10 @@ class ActivityOut(ORMModel):
     entity_label: str | None = None
     page: str | None = None
     ip_address: str | None = None
+    device_label: str | None = None
+    location_label: str | None = None
+    geo_latitude: float | None = None
+    geo_longitude: float | None = None
     created_at: datetime
 
 

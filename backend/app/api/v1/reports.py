@@ -175,7 +175,10 @@ async def export_case_report(
 ) -> Response:
     warning_hours = await settings_service.get_int(session, "tat_breach_warning_hours", 24)
     statement = case_service.build_case_query(
-        filters.case_filters(), user=user, view_all=can_view_all_cases(user)
+        filters.case_filters(),
+        user=user,
+        view_all=can_view_all_cases(user),
+        archive_before=await case_service.archive_cutoff(session),
     )
     cases = list((await session.execute(statement)).unique().scalars().all())
     rows = [

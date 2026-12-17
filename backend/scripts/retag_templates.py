@@ -40,6 +40,8 @@ from app.db.session import dispose_engine, session_scope  # noqa: E402
 from app.documents.table_tagger import (  # noqa: E402
     TableTagReport,
     build_index,
+    scrub_specimen_narratives,
+    strip_specimen_photos,
     tag_tables,
 )
 from app.documents.tagger import document_paragraphs, replace_in_paragraph  # noqa: E402
@@ -119,6 +121,9 @@ def retag(
         for paragraph in paragraphs:
             if replace_in_paragraph(paragraph, needle, literal[needle]):
                 report.mapped.append((needle, literal[needle].strip("{} ")))
+
+    scrub_specimen_narratives(document, document_template.original_filename, report)
+    report.photos_removed = strip_specimen_photos(document)
 
     if write:
         destination = settings.template_tagged_dir / source.name

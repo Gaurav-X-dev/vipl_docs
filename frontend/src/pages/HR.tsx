@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowLeft, Check, Pencil, Plus, X } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { useAuth } from "../auth";
 import {
@@ -11,16 +12,15 @@ import {
   Online,
   PageHeader,
   Pagination,
+  StaffAvatar,
   Status,
   fmtDate,
-  fmtDateTime,
 } from "../components";
 import {
   Checkbox,
   Field,
   Form,
   FormGrid,
-  Modal,
   PermissionDenied,
   SelectInput,
   Tabs,
@@ -29,11 +29,9 @@ import {
   useToast,
 } from "../ui";
 import {
-  ATTENDANCE_STATUSES,
   LEAVE_TYPES,
   asOptions,
   titleCase,
-  type AttendanceRow,
   type Department,
   type Designation,
   type LeaveRow,
@@ -42,8 +40,6 @@ import {
 } from "../types";
 
 const today = () => new Date().toISOString().slice(0, 10);
-const daysAgo = (n: number) =>
-  new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 
 export default function HR() {
   const { can } = useAuth();
@@ -55,15 +51,15 @@ export default function HR() {
   return (
     <>
       <PageHeader
+        eyebrow="People & structure"
         title="Human resources"
-        subtitle="Employees, org structure, attendance and leave — kept separate from application user administration."
+        subtitle="Employees, org structure, departments, designations and leave records."
       />
       <Tabs
         tabs={[
           { key: "employees", label: "Employees" },
           { key: "departments", label: "Departments" },
           { key: "designations", label: "Designations" },
-          { key: "attendance", label: "Attendance" },
           { key: "leaves", label: "Leave" },
         ]}
         active={tab}
@@ -72,7 +68,6 @@ export default function HR() {
       {tab === "employees" && <EmployeesTab />}
       {tab === "departments" && <DepartmentsTab canManage={canManage} />}
       {tab === "designations" && <DesignationsTab canManage={canManage} />}
-      {tab === "attendance" && <AttendanceTab canManage={canManage} />}
       {tab === "leaves" && <LeavesTab canManage={canManage} />}
     </>
   );
@@ -146,6 +141,7 @@ function EmployeesTab() {
                   <th>Department</th>
                   <th>Designation</th>
                   <th>Category</th>
+                  <th>ID proof</th>
                   <th>Joined</th>
                   <th>Employment</th>
                   <th>Availability</th>
@@ -155,14 +151,33 @@ function EmployeesTab() {
                 {query.data.items.map((e) => (
                   <tr key={e.id}>
                     <td>
-                      <b>{e.full_name}</b>
-                      <small>
-                        {e.employee_code} · {e.email || "no email"}
-                      </small>
+                      <div className="user-person-cell">
+                        <StaffAvatar
+                          employeeId={e.id}
+                          name={e.full_name}
+                          hasPhoto={e.has_profile_photo}
+                          photoVersion={e.profile_photo_name}
+                          size="sm"
+                        />
+                        <div>
+                          <Link className="table-link" to={`/staff/${e.id}`}>
+                            {e.full_name}
+                          </Link>
+                          <small>
+                            {e.employee_code} · {e.email || "no email"}
+                          </small>
+                        </div>
+                      </div>
                     </td>
                     <td>{e.department || "—"}</td>
                     <td>{e.designation || "—"}</td>
                     <td>{titleCase(e.staff_category)}</td>
+                    <td>
+                      <Status
+                        value={e.has_id_proof ? "VERIFIED" : "PENDING"}
+                        label={e.has_id_proof ? "On file" : "Missing"}
+                      />
+                    </td>
                     <td>{fmtDate(e.joining_date)}</td>
                     <td>
                       <Status value={e.employment_status} />
@@ -216,6 +231,76 @@ function DepartmentsTab({ canManage }: { canManage: boolean }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+
+  if (open) {
+    return (
+      <>
+        <button type="button" className="back" onClick={() => setOpen(false)}>
+          <ArrowLeft /> Back to departments
+        </button>
+        <PageHeader
+          title={editing ? `Edit ${editing.name}` : "Add department"}
+          subtitle="Departments group employees for reporting and HR views."
+          actions={
+            <>
+              <button type="button" className="secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  if (form.code.trim().length < 2 || form.name.trim().length < 2) {
+                    toast.error("Department code and name must be at least 2 characters.");
+                    return;
+                  }
+                  save.mutate();
+                }}
+                disabled={save.isPending}
+              >
+                {save.isPending ? "Saving…" : "Save department"}
+              </button>
+            </>
+          }
+        />
+        <Card title="Department Details">
+          <Form onSubmit={() => save.mutate()}>
+            <FormGrid>
+              <Field label="Code" required>
+                <TextInput
+                  value={form.code}
+                  onChange={(v) =>
+                    setForm((f) => ({ ...f, code: v.toUpperCase() }))
+                  }
+                  disabled={Boolean(editing)}
+                />
+              </Field>
+              <Field label="Name" required>
+                <TextInput
+                  value={form.name}
+                  onChange={(v) => setForm((f) => ({ ...f, name: v }))}
+                />
+              </Field>
+              <Field label="Description" span={2}>
+                <TextArea
+                  value={form.description}
+                  onChange={(v) => setForm((f) => ({ ...f, description: v }))}
+                  rows={3}
+                />
+              </Field>
+              <Field label="Status" span={2}>
+                <Checkbox
+                  checked={form.is_active}
+                  onChange={(v) => setForm((f) => ({ ...f, is_active: v }))}
+                  label="Active"
+                />
+              </Field>
+            </FormGrid>
+          </Form>
+        </Card>
+      </>
+    );
+  }
 
   return (
     <>
@@ -296,60 +381,6 @@ function DepartmentsTab({ canManage }: { canManage: boolean }) {
           </div>
         )}
       </Card>
-
-      <Modal
-        open={open}
-        title={editing ? `Edit ${editing.name}` : "Add department"}
-        onClose={() => setOpen(false)}
-        footer={
-          <>
-            <button className="secondary" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              onClick={() => save.mutate()}
-              disabled={save.isPending || !form.code || !form.name}
-            >
-              {save.isPending ? "Saving…" : "Save"}
-            </button>
-          </>
-        }
-      >
-        <Form onSubmit={() => save.mutate()}>
-          <FormGrid>
-            <Field label="Code" required>
-              <TextInput
-                value={form.code}
-                onChange={(v) =>
-                  setForm((f) => ({ ...f, code: v.toUpperCase() }))
-                }
-                disabled={Boolean(editing)}
-              />
-            </Field>
-            <Field label="Name" required>
-              <TextInput
-                value={form.name}
-                onChange={(v) => setForm((f) => ({ ...f, name: v }))}
-              />
-            </Field>
-            <Field label="Description" span={2}>
-              <TextArea
-                value={form.description}
-                onChange={(v) => setForm((f) => ({ ...f, description: v }))}
-                rows={2}
-              />
-            </Field>
-            <Field label="Status" span={2}>
-              <Checkbox
-                checked={form.is_active}
-                onChange={(v) => setForm((f) => ({ ...f, is_active: v }))}
-                label="Active"
-              />
-            </Field>
-          </FormGrid>
-        </Form>
-      </Modal>
     </>
   );
 }
@@ -388,6 +419,76 @@ function DesignationsTab({ canManage }: { canManage: boolean }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+
+  if (open) {
+    return (
+      <>
+        <button type="button" className="back" onClick={() => setOpen(false)}>
+          <ArrowLeft /> Back to designations
+        </button>
+        <PageHeader
+          title={editing ? `Edit ${editing.name}` : "Add designation"}
+          subtitle="Designations describe the role a person holds."
+          actions={
+            <>
+              <button type="button" className="secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => save.mutate()}
+                disabled={save.isPending || !form.code || !form.name}
+              >
+                {save.isPending ? "Saving…" : "Save designation"}
+              </button>
+            </>
+          }
+        />
+        <Card title="Designation Details">
+          <Form onSubmit={() => save.mutate()}>
+            <FormGrid>
+              <Field label="Code" required>
+                <TextInput
+                  value={form.code}
+                  onChange={(v) =>
+                    setForm((f) => ({ ...f, code: v.toUpperCase() }))
+                  }
+                  disabled={Boolean(editing)}
+                />
+              </Field>
+              <Field label="Name" required>
+                <TextInput
+                  value={form.name}
+                  onChange={(v) => setForm((f) => ({ ...f, name: v }))}
+                />
+              </Field>
+              <Field label="Grade">
+                <TextInput
+                  value={form.grade}
+                  onChange={(v) => setForm((f) => ({ ...f, grade: v }))}
+                />
+              </Field>
+              <Field label="Description" span={2}>
+                <TextArea
+                  value={form.description}
+                  onChange={(v) => setForm((f) => ({ ...f, description: v }))}
+                  rows={3}
+                />
+              </Field>
+              <Field label="Status" span={2}>
+                <Checkbox
+                  checked={form.is_active}
+                  onChange={(v) => setForm((f) => ({ ...f, is_active: v }))}
+                  label="Active"
+                />
+              </Field>
+            </FormGrid>
+          </Form>
+        </Card>
+      </>
+    );
+  }
 
   return (
     <>
@@ -474,271 +575,6 @@ function DesignationsTab({ canManage }: { canManage: boolean }) {
           </div>
         )}
       </Card>
-
-      <Modal
-        open={open}
-        title={editing ? `Edit ${editing.name}` : "Add designation"}
-        onClose={() => setOpen(false)}
-        footer={
-          <>
-            <button className="secondary" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              onClick={() => save.mutate()}
-              disabled={save.isPending || !form.code || !form.name}
-            >
-              {save.isPending ? "Saving…" : "Save"}
-            </button>
-          </>
-        }
-      >
-        <Form onSubmit={() => save.mutate()}>
-          <FormGrid>
-            <Field label="Code" required>
-              <TextInput
-                value={form.code}
-                onChange={(v) =>
-                  setForm((f) => ({ ...f, code: v.toUpperCase() }))
-                }
-                disabled={Boolean(editing)}
-              />
-            </Field>
-            <Field label="Name" required>
-              <TextInput
-                value={form.name}
-                onChange={(v) => setForm((f) => ({ ...f, name: v }))}
-              />
-            </Field>
-            <Field label="Grade">
-              <TextInput
-                value={form.grade}
-                onChange={(v) => setForm((f) => ({ ...f, grade: v }))}
-              />
-            </Field>
-            <Field label="Description" span={2}>
-              <TextArea
-                value={form.description}
-                onChange={(v) => setForm((f) => ({ ...f, description: v }))}
-                rows={2}
-              />
-            </Field>
-            <Field label="Status" span={2}>
-              <Checkbox
-                checked={form.is_active}
-                onChange={(v) => setForm((f) => ({ ...f, is_active: v }))}
-                label="Active"
-              />
-            </Field>
-          </FormGrid>
-        </Form>
-      </Modal>
-    </>
-  );
-}
-
-/* --------------------------------------------------------- Attendance */
-function AttendanceTab({ canManage }: { canManage: boolean }) {
-  const client = useQueryClient();
-  const toast = useToast();
-  const [from, setFrom] = useState(daysAgo(7));
-  const [to, setTo] = useState(today());
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({
-    employee_id: "",
-    work_date: today(),
-    status: "PRESENT",
-    remarks: "",
-  });
-
-  const employees = useQuery({
-    queryKey: ["hr", "employees", "picker"],
-    queryFn: () =>
-      api
-        .get<Page<Staff>>("/hr/employees", { params: { page_size: 200 } })
-        .then((r) => r.data.items),
-  });
-
-  const query = useQuery({
-    queryKey: ["hr", "attendance", from, to],
-    queryFn: () =>
-      api
-        .get<AttendanceRow[]>("/hr/attendance", {
-          params: { from_date: from, to_date: to },
-        })
-        .then((r) => r.data),
-  });
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.post("/hr/attendance", {
-        ...form,
-        remarks: form.remarks || null,
-      }),
-    onSuccess: () => {
-      toast.success("Attendance recorded.");
-      client.invalidateQueries({ queryKey: ["hr", "attendance"] });
-      setOpen(false);
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-
-  const sync = useMutation({
-    mutationFn: (day: string) =>
-      api
-        .post(`/hr/attendance/sync-from-logins`, null, {
-          params: { work_date: day },
-        })
-        .then((r) => r.data as { message: string }),
-    onSuccess: (data) => {
-      toast.success(data.message);
-      client.invalidateQueries({ queryKey: ["hr", "attendance"] });
-    },
-    onError: (e) => toast.error(errorMessage(e)),
-  });
-
-  return (
-    <>
-      <Card>
-        <div className="filters">
-          <Field label="From">
-            <TextInput type="date" value={from} onChange={setFrom} />
-          </Field>
-          <Field label="To">
-            <TextInput type="date" value={to} onChange={setTo} />
-          </Field>
-          {canManage && (
-            <>
-              <button
-                className="secondary"
-                onClick={() => sync.mutate(to)}
-                disabled={sync.isPending}
-                title="Derive attendance from the login and heartbeat trail"
-              >
-                <RefreshCw /> {sync.isPending ? "Syncing…" : "Sync from logins"}
-              </button>
-              <button
-                className="primary"
-                onClick={() => {
-                  setForm({
-                    employee_id: "",
-                    work_date: today(),
-                    status: "PRESENT",
-                    remarks: "",
-                  });
-                  setOpen(true);
-                }}
-              >
-                <Plus /> Mark attendance
-              </button>
-            </>
-          )}
-        </div>
-        {query.isLoading ? (
-          <Loading />
-        ) : query.isError ? (
-          <ErrorState message={errorMessage(query.error)} />
-        ) : !query.data?.length ? (
-          <Empty
-            title="No attendance in this range"
-            detail="Mark attendance manually, or derive it from the login trail."
-          />
-        ) : (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Employee</th>
-                  <th>Status</th>
-                  <th>Check in</th>
-                  <th>Check out</th>
-                  <th>Hours</th>
-                  <th>Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                {query.data.map((a) => (
-                  <tr key={a.id}>
-                    <td>{fmtDate(a.work_date)}</td>
-                    <td>{a.employee_name || "—"}</td>
-                    <td>
-                      <Status value={a.status} />
-                    </td>
-                    <td>{fmtDateTime(a.check_in_at)}</td>
-                    <td>{fmtDateTime(a.check_out_at)}</td>
-                    <td>{a.worked_hours ?? "—"}</td>
-                    <td>
-                      <small>
-                        {a.derived_from_login ? "Login trail" : "Manual entry"}
-                      </small>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-
-      <Modal
-        open={open}
-        title="Mark attendance"
-        onClose={() => setOpen(false)}
-        footer={
-          <>
-            <button className="secondary" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              onClick={() => save.mutate()}
-              disabled={save.isPending || !form.employee_id}
-            >
-              {save.isPending ? "Saving…" : "Save"}
-            </button>
-          </>
-        }
-      >
-        <Form onSubmit={() => save.mutate()}>
-          <FormGrid>
-            <Field label="Employee" required span={2}>
-              <SelectInput
-                value={form.employee_id}
-                onChange={(v) => setForm((f) => ({ ...f, employee_id: v }))}
-                placeholder="Select employee…"
-                options={(employees.data ?? []).map((e) => ({
-                  value: e.id,
-                  label: `${e.full_name} (${e.employee_code})`,
-                }))}
-              />
-            </Field>
-            <Field label="Date" required>
-              <TextInput
-                type="date"
-                value={form.work_date}
-                onChange={(v) => setForm((f) => ({ ...f, work_date: v }))}
-              />
-            </Field>
-            <Field label="Status">
-              <SelectInput
-                value={form.status}
-                onChange={(v) => setForm((f) => ({ ...f, status: v }))}
-                options={asOptions(ATTENDANCE_STATUSES)}
-                allowEmpty={false}
-              />
-            </Field>
-            <Field label="Remarks" span={2}>
-              <TextArea
-                value={form.remarks}
-                onChange={(v) => setForm((f) => ({ ...f, remarks: v }))}
-                rows={2}
-              />
-            </Field>
-          </FormGrid>
-        </Form>
-      </Modal>
     </>
   );
 }
@@ -800,6 +636,103 @@ function LeavesTab({ canManage }: { canManage: boolean }) {
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
+
+  if (open) {
+    return (
+      <>
+        <button type="button" className="back" onClick={() => setOpen(false)}>
+          <ArrowLeft /> Back to leave requests
+        </button>
+        <PageHeader
+          title="Apply for leave"
+          subtitle="HR can approve or reject from the list once submitted."
+          actions={
+            <>
+              <button type="button" className="secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  if (!form.employee_id) {
+                    toast.error("Select an employee first.");
+                    return;
+                  }
+                  if (!form.days || Number(form.days) <= 0) {
+                    toast.error("Enter valid leave days (> 0).");
+                    return;
+                  }
+                  if (form.from_date && form.to_date && form.to_date < form.from_date) {
+                    toast.error("Leave 'To' date cannot be earlier than 'From' date.");
+                    return;
+                  }
+                  apply.mutate();
+                }}
+                disabled={apply.isPending}
+              >
+                {apply.isPending ? "Submitting…" : "Submit request"}
+              </button>
+            </>
+          }
+        />
+        <Card title="Leave Request Details">
+          <Form onSubmit={() => apply.mutate()}>
+            <FormGrid>
+              <Field label="Employee" required span={2}>
+                <SelectInput
+                  value={form.employee_id}
+                  onChange={(v) => setForm((f) => ({ ...f, employee_id: v }))}
+                  placeholder="Select employee…"
+                  options={(employees.data ?? []).map((e) => ({
+                    value: e.id,
+                    label: `${e.full_name} (${e.employee_code})`,
+                  }))}
+                />
+              </Field>
+              <Field label="Leave type">
+                <SelectInput
+                  value={form.leave_type}
+                  onChange={(v) => setForm((f) => ({ ...f, leave_type: v }))}
+                  options={asOptions(LEAVE_TYPES)}
+                  allowEmpty={false}
+                />
+              </Field>
+              <Field label="Days">
+                <TextInput
+                  type="number"
+                  min={0.5}
+                  value={form.days}
+                  onChange={(v) => setForm((f) => ({ ...f, days: v }))}
+                />
+              </Field>
+              <Field label="From">
+                <TextInput
+                  type="date"
+                  value={form.from_date}
+                  onChange={(v) => setForm((f) => ({ ...f, from_date: v }))}
+                />
+              </Field>
+              <Field label="To">
+                <TextInput
+                  type="date"
+                  value={form.to_date}
+                  onChange={(v) => setForm((f) => ({ ...f, to_date: v }))}
+                />
+              </Field>
+              <Field label="Reason" span={2}>
+                <TextArea
+                  value={form.reason}
+                  onChange={(v) => setForm((f) => ({ ...f, reason: v }))}
+                  rows={3}
+                />
+              </Field>
+            </FormGrid>
+          </Form>
+        </Card>
+      </>
+    );
+  }
 
   return (
     <>
@@ -909,80 +842,6 @@ function LeavesTab({ canManage }: { canManage: boolean }) {
           </div>
         )}
       </Card>
-
-      <Modal
-        open={open}
-        title="Apply for leave"
-        subtitle="HR can approve or reject from the list once submitted."
-        onClose={() => setOpen(false)}
-        footer={
-          <>
-            <button className="secondary" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              onClick={() => apply.mutate()}
-              disabled={apply.isPending || !form.employee_id}
-            >
-              {apply.isPending ? "Submitting…" : "Submit request"}
-            </button>
-          </>
-        }
-      >
-        <Form onSubmit={() => apply.mutate()}>
-          <FormGrid>
-            <Field label="Employee" required span={2}>
-              <SelectInput
-                value={form.employee_id}
-                onChange={(v) => setForm((f) => ({ ...f, employee_id: v }))}
-                placeholder="Select employee…"
-                options={(employees.data ?? []).map((e) => ({
-                  value: e.id,
-                  label: `${e.full_name} (${e.employee_code})`,
-                }))}
-              />
-            </Field>
-            <Field label="Leave type">
-              <SelectInput
-                value={form.leave_type}
-                onChange={(v) => setForm((f) => ({ ...f, leave_type: v }))}
-                options={asOptions(LEAVE_TYPES)}
-                allowEmpty={false}
-              />
-            </Field>
-            <Field label="Days">
-              <TextInput
-                type="number"
-                min={0.5}
-                value={form.days}
-                onChange={(v) => setForm((f) => ({ ...f, days: v }))}
-              />
-            </Field>
-            <Field label="From">
-              <TextInput
-                type="date"
-                value={form.from_date}
-                onChange={(v) => setForm((f) => ({ ...f, from_date: v }))}
-              />
-            </Field>
-            <Field label="To">
-              <TextInput
-                type="date"
-                value={form.to_date}
-                onChange={(v) => setForm((f) => ({ ...f, to_date: v }))}
-              />
-            </Field>
-            <Field label="Reason" span={2}>
-              <TextArea
-                value={form.reason}
-                onChange={(v) => setForm((f) => ({ ...f, reason: v }))}
-                rows={2}
-              />
-            </Field>
-          </FormGrid>
-        </Form>
-      </Modal>
     </>
   );
 }

@@ -155,6 +155,8 @@ export function TextInput({
   readOnly,
   min,
   max,
+  name,
+  autoComplete,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -164,10 +166,14 @@ export function TextInput({
   readOnly?: boolean;
   min?: string | number;
   max?: string | number;
+  name?: string;
+  autoComplete?: string;
 }) {
   return (
     <input
       type={type}
+      name={name}
+      autoComplete={autoComplete}
       value={value}
       placeholder={placeholder}
       disabled={disabled}
@@ -312,10 +318,11 @@ export function Tabs({
 /* ------------------------------------------------------------------ *
  * Toasts
  * ------------------------------------------------------------------ */
-type Toast = { id: number; kind: "success" | "error" | "info"; message: string };
+type Toast = { id: number; kind: "success" | "error" | "warning" | "info"; message: string };
 type ToastValue = {
   success: (message: string) => void;
   error: (message: string) => void;
+  warning: (message: string) => void;
   info: (message: string) => void;
 };
 
@@ -330,7 +337,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setItems((list) => [...list, { id, kind, message }]);
     window.setTimeout(
       () => setItems((list) => list.filter((t) => t.id !== id)),
-      kind === "error" ? 7000 : 4000,
+      kind === "error" || kind === "warning" ? 7000 : 4000,
     );
   }, []);
 
@@ -338,6 +345,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     () => ({
       success: (m) => push("success", m),
       error: (m) => push("error", m),
+      warning: (m) => push("warning", m),
       info: (m) => push("info", m),
     }),
     [push],
@@ -351,7 +359,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div className={`toast ${t.kind}`} key={t.id}>
             {t.kind === "success" ? (
               <CheckCircle2 />
-            ) : t.kind === "error" ? (
+            ) : t.kind === "error" || t.kind === "warning" ? (
               <AlertTriangle />
             ) : (
               <Info />

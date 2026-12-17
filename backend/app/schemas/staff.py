@@ -139,24 +139,39 @@ class StaffOut(ORMModel):
     last_login_at: datetime | None = None
     last_activity_at: datetime | None = None
     last_logout_at: datetime | None = None
+    active_state: str = "INACTIVE"
+    active_since: datetime | None = None
+    inactive_since: datetime | None = None
+    account_status_changed_at: datetime | None = None
     # Workload
     open_cases: int = 0
     completed_cases: int = 0
     overdue_cases: int = 0
+    # Documents / images
+    has_profile_photo: bool = False
+    has_id_proof: bool = False
+    profile_photo_name: str | None = None
+    id_proof_filename: str | None = None
 
 
 class StaffDetailOut(StaffOut):
+    first_name: str | None = None
+    last_name: str | None = None
     date_of_birth: date | None = None
     alternate_mobile: str | None = None
     address_line1: str | None = None
     address_line2: str | None = None
     pin_code: str | None = None
+    department_id: uuid.UUID | None = None
+    designation_id: uuid.UUID | None = None
     reporting_manager: str | None = None
     base_city: str | None = None
     base_state: str | None = None
     exit_date: date | None = None
     id_proof_type: str | None = None
     id_proof_number: str | None = None
+    profile_photo_size_bytes: int | None = None
+    id_proof_size_bytes: int | None = None
     bank_account_name: str | None = None
     bank_account_number: str | None = None
     bank_name: str | None = None
@@ -193,12 +208,58 @@ class StaffStatusOut(BaseModel):
     staff_category: StaffCategory
     is_online: bool
     status_label: str
+    active_state: str = "INACTIVE"
+    active_since: datetime | None = None
+    inactive_since: datetime | None = None
     last_activity_at: datetime | None = None
     open_cases: int = 0
     pending_cases: int = 0
     completed_cases: int = 0
     base_city: str | None = None
     base_state: str | None = None
+
+
+class StaffPresenceEventOut(BaseModel):
+    id: str
+    event_type: str
+    state: str
+    summary: str
+    detail: str | None = None
+    occurred_at: datetime
+    ended_at: datetime | None = None
+    duration_seconds: int | None = None
+    duration_display: str | None = None
+    is_current: bool = False
+    ip_address: str | None = None
+
+
+class StaffActiveHistoryOut(BaseModel):
+    employee_id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    full_name: str
+    is_active: bool
+    is_online: bool
+    status_label: str
+    active_state: str
+    active_since: datetime | None = None
+    inactive_since: datetime | None = None
+    account_status_changed_at: datetime | None = None
+    last_login_at: datetime | None = None
+    last_activity_at: datetime | None = None
+    last_logout_at: datetime | None = None
+    active_minutes_today: int = 0
+    active_display_today: str = "0m"
+    total_transitions: int = 0
+    events: list[StaffPresenceEventOut] = []
+
+
+class StaffSummaryOut(BaseModel):
+    total_staff: int = 0
+    active_online: int = 0
+    inactive_offline: int = 0
+    disabled_accounts: int = 0
+    field_active: int = 0
+    office_active: int = 0
 
 
 # --------------------------------------------------------------------------- #

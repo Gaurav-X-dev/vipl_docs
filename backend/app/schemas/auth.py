@@ -84,9 +84,12 @@ class CurrentUserOut(ORMModel):
     last_login_at: datetime | None = None
     roles: list[RoleBrief] = []
     permissions: list[str] = []
+    employee_id: uuid.UUID | None = None
     employee_code: str | None = None
     department: str | None = None
     designation: str | None = None
+    has_profile_photo: bool = False
+    profile_photo_name: str | None = None
 
 
 class LoginResponse(BaseModel):

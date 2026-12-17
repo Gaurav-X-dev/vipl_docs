@@ -17,6 +17,8 @@ from app.utils.text import clean, normalise_key
 
 #: Internal field names the importer understands, in Image-3 order.
 CANONICAL_FIELDS: tuple[str, ...] = (
+    "serial_no",
+    "external_reference",
     "company_code",
     "case_type_code",
     "received_month",
@@ -31,10 +33,12 @@ CANONICAL_FIELDS: tuple[str, ...] = (
     "assigned_to",
     "status",
     "import_remark",
+    "report_flag",
     "pin_code",
     "report_date",
     "completion_date",
     "report_prepared_by",
+    "rc_name",
     # Useful extras accepted when the client sends a wider file.
     "address",
     "contact_number",
@@ -46,7 +50,6 @@ CANONICAL_FIELDS: tuple[str, ...] = (
     "risk_commencement_date",
     "nominee_name",
     "nominee_relation",
-    "external_reference",
     "date_of_death",
     "place_of_death",
     "cause_of_death",
@@ -55,6 +58,7 @@ CANONICAL_FIELDS: tuple[str, ...] = (
 )
 
 FIELD_LABELS: dict[str, str] = {
+    "serial_no": "Sr. No.",
     "company_code": "Company",
     "case_type_code": "Case Type",
     "received_month": "Month",
@@ -69,10 +73,12 @@ FIELD_LABELS: dict[str, str] = {
     "assigned_to": "Assign To",
     "status": "Status",
     "import_remark": "Remark / ADD IO ID",
+    "report_flag": "Report",
     "pin_code": "Pin Code",
     "report_date": "Report Date",
     "completion_date": "Completion Date",
     "report_prepared_by": "Report Prepared By",
+    "rc_name": "RC Name",
     "address": "Address",
     "contact_number": "Contact Number",
     "alternate_contact": "Alternate Contact",
@@ -83,7 +89,7 @@ FIELD_LABELS: dict[str, str] = {
     "risk_commencement_date": "Risk Commencement Date",
     "nominee_name": "Nominee Name",
     "nominee_relation": "Nominee Relation",
-    "external_reference": "External Reference",
+    "external_reference": "Agency",
     "date_of_death": "Date of Death",
     "place_of_death": "Place of Death",
     "cause_of_death": "Cause of Death",
@@ -198,9 +204,15 @@ def extract_row(
     for header, target in mapping.header_to_field.items():
         if not target:
             continue
-        parsed[target] = coerce(
+        value = coerce(
             raw.get(header), types.get(target, "text"), month_first=month_first
         )
+        if value is None or value == "":
+            parsed.setdefault(target, value)
+        elif target == "import_remark" and parsed.get(target):
+            parsed[target] = f"{parsed[target]} · {value}"
+        elif parsed.get(target) in (None, ""):
+            parsed[target] = value
     return parsed
 
 

@@ -125,6 +125,10 @@ class Settings(BaseSettings):
     def import_files_dir(self) -> Path:
         return self.STORAGE_DIR / "imports"
 
+    @property
+    def staff_documents_dir(self) -> Path:
+        return self.STORAGE_DIR / "staff_documents"
+
     def ensure_storage_dirs(self) -> None:
         for path in (
             self.case_documents_dir,
@@ -132,6 +136,7 @@ class Settings(BaseSettings):
             self.template_originals_dir,
             self.template_tagged_dir,
             self.import_files_dir,
+            self.staff_documents_dir,
         ):
             path.mkdir(parents=True, exist_ok=True)
 

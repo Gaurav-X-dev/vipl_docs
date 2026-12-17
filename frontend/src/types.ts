@@ -10,9 +10,12 @@ export interface User {
   must_change_password?: boolean;
   permissions: string[];
   roles: { id: string; code: string; name: string }[];
+  employee_id?: string;
   employee_code?: string;
   department?: string;
   designation?: string;
+  has_profile_photo?: boolean;
+  profile_photo_name?: string | null;
   last_login_at?: string;
 }
 
@@ -292,26 +295,40 @@ export interface Staff {
   is_active: boolean;
   is_online: boolean;
   status_label: string;
+  active_state?: "ACTIVE" | "INACTIVE" | "DISABLED" | string;
+  active_since?: string | null;
+  inactive_since?: string | null;
+  account_status_changed_at?: string | null;
   last_login_at?: string;
   last_activity_at?: string;
   last_logout_at?: string;
   open_cases: number;
   completed_cases: number;
   overdue_cases: number;
+  has_profile_photo?: boolean;
+  has_id_proof?: boolean;
+  profile_photo_name?: string | null;
+  id_proof_filename?: string | null;
 }
 
 export interface StaffDetail extends Staff {
+  first_name?: string;
+  last_name?: string;
   date_of_birth?: string;
   alternate_mobile?: string;
   address_line1?: string;
   address_line2?: string;
   pin_code?: string;
+  department_id?: string | null;
+  designation_id?: string | null;
   reporting_manager?: string;
   base_city?: string;
   base_state?: string;
   exit_date?: string;
   id_proof_type?: string;
   id_proof_number?: string;
+  profile_photo_size_bytes?: number | null;
+  id_proof_size_bytes?: number | null;
   bank_account_name?: string;
   bank_account_number?: string;
   bank_name?: string;
@@ -328,12 +345,58 @@ export interface StaffStatus {
   staff_category: string;
   is_online: boolean;
   status_label: string;
+  active_state?: string;
+  active_since?: string | null;
+  inactive_since?: string | null;
   last_activity_at?: string;
   open_cases: number;
   pending_cases: number;
   completed_cases: number;
   base_city?: string;
   base_state?: string;
+}
+
+export interface StaffPresenceEvent {
+  id: string;
+  event_type: string;
+  state: string;
+  summary: string;
+  detail?: string | null;
+  occurred_at: string;
+  ended_at?: string | null;
+  duration_seconds?: number | null;
+  duration_display?: string | null;
+  is_current: boolean;
+  ip_address?: string | null;
+}
+
+export interface StaffActiveHistory {
+  employee_id: string;
+  user_id?: string | null;
+  full_name: string;
+  is_active: boolean;
+  is_online: boolean;
+  status_label: string;
+  active_state: string;
+  active_since?: string | null;
+  inactive_since?: string | null;
+  account_status_changed_at?: string | null;
+  last_login_at?: string | null;
+  last_activity_at?: string | null;
+  last_logout_at?: string | null;
+  active_minutes_today: number;
+  active_display_today: string;
+  total_transitions: number;
+  events: StaffPresenceEvent[];
+}
+
+export interface StaffSummaryCounts {
+  total_staff: number;
+  active_online: number;
+  inactive_offline: number;
+  disabled_accounts: number;
+  field_active: number;
+  office_active: number;
 }
 
 export interface StaffPerformance {
@@ -686,6 +749,9 @@ export interface Role {
 
 export interface AdminUser {
   id: string;
+  employee_id?: string | null;
+  employee_code?: string | null;
+  has_profile_photo?: boolean;
   email: string;
   full_name: string;
   staff_category: string;
@@ -878,6 +944,8 @@ export interface NavCategory {
 export interface MyDeskCounts {
   field_open: number;
   office_open: number;
+  submitted_tracking?: number;
+  office_queue?: number;
   correction_required: number;
   completed: number;
 }
@@ -967,6 +1035,10 @@ export interface ActivityRow {
   entity_label?: string;
   page?: string;
   ip_address?: string;
+  device_label?: string;
+  location_label?: string;
+  geo_latitude?: number;
+  geo_longitude?: number;
   created_at: string;
 }
 

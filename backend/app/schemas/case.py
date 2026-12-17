@@ -281,6 +281,7 @@ class ReviewRequest(BaseModel):
     comment: str | None = None
     outcome: CaseOutcome | None = None
     report_status: ReportStatus | None = None
+    complete: bool = False
 
 
 class BulkStatusRequest(BaseModel):
@@ -363,6 +364,8 @@ class CaseFilters(BaseModel):
     unassigned: bool | None = None
     #: True lists cases awaiting an office owner, whoever ran the field work.
     awaiting_office: bool | None = None
+    #: True lists submitted/awaiting cases not yet claimed by any office staff.
+    unclaimed_office: bool | None = None
     #: Everything on the caller's own desk, either stage.
     my_desk: bool | None = None
     #: Closed cases past the retention window are hidden by default. They are

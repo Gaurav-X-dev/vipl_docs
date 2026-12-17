@@ -89,6 +89,14 @@ STATUS_SYNONYMS: dict[str, CaseStatus] = {
     "done": CaseStatus.COMPLETED,
     "rejected": CaseStatus.REJECTED,
     "repudiated": CaseStatus.REJECTED,
+    "hold": CaseStatus.ON_HOLD if hasattr(CaseStatus, "ON_HOLD") else CaseStatus.WIP,
+    "withdraw": CaseStatus.CANCELLED,
+    "withdrawn": CaseStatus.CANCELLED,
+    "wthdraw": CaseStatus.CANCELLED,
+    "drop": CaseStatus.CANCELLED,
+    "ignore": CaseStatus.CANCELLED,
+    "on kriyam": CaseStatus.UNASSIGNED,
+    "onkriyam": CaseStatus.UNASSIGNED,
     "cancelled": CaseStatus.CANCELLED,
     "canceled": CaseStatus.CANCELLED,
 }
@@ -160,7 +168,19 @@ class ResolverCache:
         return self.case_types.get(token)
 
     def user(self, raw: Any) -> User | None:
-        return self.users.get(normalise_key(raw)) if clean(raw) else None
+        cleaned = clean(raw)
+        if not cleaned:
+            return None
+        direct = self.users.get(normalise_key(cleaned))
+        if direct is not None:
+            return direct
+        # Daily sheets sometimes write "Krishna/Shailendra" or "Manohar/Sanjay Yadav".
+        if "/" in cleaned:
+            for part in cleaned.split("/"):
+                matched = self.users.get(normalise_key(part.strip()))
+                if matched is not None:
+                    return matched
+        return None
 
 
 def map_status(raw: Any) -> CaseStatus | None:
@@ -354,6 +374,18 @@ async def _validate_rows(
         warnings: list[str] = []
         parsed = extract_row(raw, mapping, template, month_first=month_first)
 
+        # Skip bottom Excel summary/subtotal rows (e.g. ",,,735,85" or ",,,35264").
+        case_type_raw = clean(parsed.get("case_type_code"))
+        if (
+            not clean(parsed.get("company_code"))
+            and not clean(parsed.get("life_assured_name"))
+            and not clean(parsed.get("krn_no"))
+            and not clean(parsed.get("policy_number"))
+            and not clean(parsed.get("application_number"))
+            and (not case_type_raw or case_type_raw.isdigit())
+        ):
+            continue
+
         if mapping.missing_required:
             errors.append(
                 "The file is missing required columns: " + ", ".join(mapping.missing_required)
@@ -379,6 +411,20 @@ async def _validate_rows(
             )
 
         name = clean(parsed.get("life_assured_name"))
+        remark_lower = (clean(parsed.get("import_remark")) or "").lower()
+        ref_token = (
+            clean(parsed.get("policy_number"))
+            or clean(parsed.get("application_number"))
+            or clean(parsed.get("krn_no"))
+        )
+        if not name and case_type is not None and case_type.code == "MEDICAL_SEEDING":
+            city_or_krn = clean(parsed.get("city")) or clean(parsed.get("krn_no")) or "Seeding"
+            name = f"Medical Center ({city_or_krn})"
+            parsed["life_assured_name"] = name
+        elif not name and ("awaited" in remark_lower or "paper" in remark_lower) and ref_token:
+            name = f"Pending ({ref_token})"
+            parsed["life_assured_name"] = name
+            warnings.append("Life Assured Name blank (Papers Awaited) — update once papers arrive.")
         if not name:
             errors.append("Life Assured Name is required.")
         elif len(name) < 2:
@@ -387,7 +433,16 @@ async def _validate_rows(
         if parsed.get("received_at") is None:
             errors.append("Date is required and could not be parsed.")
 
-        if not clean(parsed.get("policy_number")) and not clean(parsed.get("application_number")):
+        has_identifier = (
+            clean(parsed.get("policy_number"))
+            or clean(parsed.get("application_number"))
+            or (
+                case_type is not None
+                and case_type.code in {"MEDICAL_SEEDING", "DEATH_CLAIM"}
+                and clean(parsed.get("krn_no"))
+            )
+        )
+        if not has_identifier:
             errors.append("Either Policy Number or Application Number is required.")
 
         pin = clean(parsed.get("pin_code"))
@@ -456,6 +511,7 @@ async def _validate_rows(
             )
         )
 
+    batch.total_rows = counts["valid"] + counts["error"] + counts["duplicate"]
     batch.valid_rows = counts["valid"]
     batch.warning_rows = counts["warning"]
     batch.error_rows = counts["error"]
@@ -545,6 +601,9 @@ async def commit_batch(
             alternate_contact=clean(parsed.get("alternate_contact")) or None,
             email_id=clean(parsed.get("email_id")) or None,
             product_name=clean(parsed.get("product_name")) or None,
+            sum_assured=parsed.get("sum_assured"),
+            premium_amount=parsed.get("premium_amount"),
+            risk_commencement_date=parsed.get("risk_commencement_date"),
             nominee_name=clean(parsed.get("nominee_name")) or None,
             nominee_relation=clean(parsed.get("nominee_relation")) or None,
             external_reference=clean(parsed.get("external_reference")) or None,
@@ -575,15 +634,18 @@ async def commit_batch(
         # work on, so a new case always starts on our side of the workflow
         # unless the operator explicitly asks for the file's status.
         imported_status = map_status(parsed.get("status"))
-        if imported_status is not None:
-            case.import_remark = " · ".join(
-                part
-                for part in (
-                    case.import_remark,
-                    f"File status: {clean(parsed.get('status'))}",
-                )
-                if part
+        extra_notes = [
+            part
+            for part in (
+                case.import_remark,
+                f"Report: {clean(parsed.get('report_flag'))}" if clean(parsed.get("report_flag")) else None,
+                f"RC: {clean(parsed.get('rc_name'))}" if clean(parsed.get("rc_name")) else None,
+                f"File status: {clean(parsed.get('status'))}" if imported_status is not None else None,
             )
+            if part
+        ]
+        if extra_notes:
+            case.import_remark = " · ".join(extra_notes)
         if apply_file_status and imported_status and imported_status != case.status:
             case.status = imported_status
             if imported_status in CLOSED_STATUSES:
@@ -615,7 +677,7 @@ async def commit_batch(
             notification_type=NotificationType.CASE_ASSIGNED,
             title=f"{count} new case(s) assigned to you",
             body=f"From import batch {batch.batch_number}.",
-            link="/cases/assigned-to-me",
+            link="/my-cases",
         )
     await notification_service.notify(
         session,

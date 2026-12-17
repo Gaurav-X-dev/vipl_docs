@@ -197,14 +197,47 @@ async def update_role(
     session: DbSession,
     user: ManageRoles,
 ) -> Message:
-    role = await session.get(Role, role_id)
+    result = await session.execute(
+        select(Role).options(selectinload(Role.permissions)).where(Role.id == role_id)
+    )
+    role = result.unique().scalar_one_or_none()
     if role is None:
         raise NotFoundError("Role not found.")
     if role.is_system and role.code != payload.code.upper():
         raise ConflictError("A system role's code cannot be changed.")
+    if not role.is_system and payload.code.upper() != role.code:
+        dup = (
+            await session.execute(
+                select(Role).where(
+                    func.lower(Role.code) == payload.code.lower(),
+                    Role.id != role.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if dup is not None:
+            raise ConflictError(f"Role code {payload.code.upper()} already exists.")
+        role.code = payload.code.upper()
+
+    before = {"name": role.name, "description": role.description, "is_active": role.is_active}
     role.name = payload.name
     role.description = payload.description
     role.is_active = payload.is_active
+
+    if "permission_codes" in payload.model_fields_set and role.code != "SUPER_ADMIN":
+        permissions = (
+            (
+                await session.execute(
+                    select(Permission).where(Permission.code.in_(payload.permission_codes))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        unknown = set(payload.permission_codes) - {p.code for p in permissions}
+        if unknown:
+            raise ValidationError("Unknown permission codes.", details=sorted(unknown))
+        role.permissions = list(permissions)
+
     await audit_service.record(
         session,
         action=AuditAction.ROLE_CHANGED,
@@ -213,10 +246,61 @@ async def update_role(
         entity_type="Role",
         entity_id=role.id,
         entity_label=role.name,
+        old_values=before,
+        new_values={"name": role.name, "description": role.description, "is_active": role.is_active},
         request=request,
     )
     await session.commit()
     return Message(message="Role updated.")
+
+
+@router.delete("/roles/{role_id}", response_model=Message)
+async def delete_role(
+    role_id: uuid.UUID,
+    request: Request,
+    session: DbSession,
+    user: ManageRoles,
+) -> Message:
+    role = await session.get(Role, role_id)
+    if role is None:
+        raise NotFoundError("Role not found.")
+    if role.is_system:
+        raise ConflictError("Built-in system roles cannot be deleted.")
+
+    from app.models.rbac import user_roles as user_roles_table
+
+    assigned = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(user_roles_table).where(
+                    user_roles_table.c.role_id == role.id
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    if assigned > 0:
+        raise ConflictError(
+            f"Remove this role from its {assigned} assigned user(s) before deleting."
+        )
+
+    role_name = role.name
+    role_code = role.code
+    await session.delete(role)
+    await audit_service.record(
+        session,
+        action=AuditAction.ROLE_CHANGED,
+        module="Administration",
+        actor=user,
+        entity_type="Role",
+        entity_id=role_id,
+        entity_label=role_name,
+        old_values={"code": role_code, "name": role_name},
+        remarks="Deleted custom role",
+        request=request,
+    )
+    await session.commit()
+    return Message(message=f"Role {role_name} deleted.")
 
 
 # --------------------------------------------------------------------------- #
@@ -229,7 +313,11 @@ async def list_users(
     params: PageDep,
     search: str | None = Query(None),
 ) -> Page[dict]:
-    statement = select(User).options(selectinload(User.roles)).order_by(User.full_name)
+    statement = (
+        select(User)
+        .options(selectinload(User.roles), selectinload(User.employee))
+        .order_by(User.full_name)
+    )
     if search:
         term = f"%{search.strip()}%"
         statement = statement.where((User.full_name.ilike(term)) | (User.email.ilike(term)))
@@ -238,6 +326,9 @@ async def list_users(
     items = [
         {
             "id": str(row.id),
+            "employee_id": str(row.employee.id) if row.employee else None,
+            "employee_code": row.employee.employee_code if row.employee else None,
+            "has_profile_photo": bool(row.employee and row.employee.profile_photo_path),
             "email": row.email,
             "full_name": row.full_name,
             "staff_category": row.staff_category.value,
@@ -380,6 +471,8 @@ async def list_audit_logs(
         statement = statement.where(
             (AuditLog.entity_label.ilike(term))
             | (AuditLog.actor_label.ilike(term))
+            | (AuditLog.module.ilike(term))
+            | (AuditLog.entity_type.ilike(term))
             | (AuditLog.remarks.ilike(term))
         )
 

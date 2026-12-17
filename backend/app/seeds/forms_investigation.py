@@ -288,19 +288,17 @@ BAJAJ_PRE_ISSUANCE = T(
                 F("smoking", "Smoking", type=FieldType.SELECT, options=YES_NO_NA),
                 F(
                     "smoking_details",
-                    "If Yes: how many cigarettes per day and since how many years",
+                    "If Yes: how many cigarettes per day and since how many years LA is smoking",
                 ),
                 F("drinking", "Drinking", type=FieldType.SELECT, options=YES_NO_NA),
-                F("drinking_details", "If Yes: frequency, quantity in ML and since how long"),
+                F(
+                    "drinking_details",
+                    "If Yes: Daily / Weekly / Fortnightly / Monthly and what is the quantity in ML and since how long LA is consuming Alcohol",
+                ),
                 F(
                     "hospitalised_3_years",
-                    "LA hospitalised in the last 3 years",
-                    type=FieldType.SELECT,
-                    options=YES_NO_NA,
-                ),
-                NARRATIVE(
-                    "hospitalisation_details",
-                    "Detailed information with reason (surgery / accident / delivery)",
+                    "LA Hospitalized in last 3 years (Yes or No) if Yes: Detailed information with reason such as Surgery / Accident / Delivery (In case of Female)",
+                    col_span=12,
                 ),
                 F("family_physician", "Family physician details if any"),
             ],
@@ -311,11 +309,10 @@ BAJAJ_PRE_ISSUANCE = T(
             [
                 F(
                     "under_treatment",
-                    "Is the customer taking any medicines / under treatment?",
-                    type=FieldType.SELECT,
-                    options=YES_NO_NA,
+                    "Is the customer taking any medicines / under treatment? If yes, details",
+                    type=FieldType.TEXTAREA,
+                    col_span=12,
                 ),
-                NARRATIVE("medication_details", "If yes, details of medication"),
             ],
         ),
         S(
@@ -361,17 +358,91 @@ BAJAJ_PRE_ISSUANCE = T(
                 F("nominee_dob", "Nominee DOB", type=FieldType.DATE, doc="nominee_dob"),
                 F("nominee_occupation_income", "Nominee occupation & income"),
                 F("sum_assured_premium", "Sum assured, premium amount / mode"),
-                F("policy_term_ppt", "Policy term & premium paying term"),
-                F("premium_payer", "Who is paying the premium"),
+                *_bajaj_profile_row("policy_term_ppt", "Policy Term & Premium Paying Term"),
+                *_bajaj_profile_row("premium_payer", "Who is Paying Premium"),
             ],
         ),
         S(
             "other_observations",
             "(F) Other Observations",
             [
-                F("face_match_score", "Face matching score with proposal form"),
+                F("face_match_score", "Face Matching score with PF", col_span=8),
+                F(
+                    "face_match_score_output",
+                    "Face Matching score with PF — output",
+                    type=FieldType.SELECT,
+                    options=["Positive", "Negative", "NA"],
+                    col_span=4,
+                ),
+                F("face_match_kyc", "Face Matching score with KYC", col_span=8),
+                F(
+                    "face_match_kyc_output",
+                    "Face Matching score with KYC — output",
+                    type=FieldType.SELECT,
+                    options=["Positive", "Negative", "NA"],
+                    col_span=4,
+                ),
+                F(
+                    "kyc_same_as_proposal",
+                    "Is KYC shared by customer same as KYC attached in Proposal form",
+                    col_span=8,
+                ),
+                F(
+                    "kyc_same_as_proposal_output",
+                    "Is KYC shared same — output",
+                    type=FieldType.SELECT,
+                    options=["Positive", "Negative", "NA"],
+                    col_span=4,
+                ),
+                F(
+                    "face_match_shared_kyc",
+                    "Face Matching score with KYC shared by customer and KYC attached in Proposal form",
+                    col_span=8,
+                ),
+                F(
+                    "face_match_shared_kyc_output",
+                    "Face Matching score shared KYC — output",
+                    type=FieldType.SELECT,
+                    options=["Positive", "Negative", "NA"],
+                    col_span=4,
+                ),
+                F(
+                    "truecaller_match",
+                    "Contact number belong to LA as per True caller",
+                    type=FieldType.SELECT,
+                    options=YES_NO_NA,
+                    col_span=8,
+                ),
+                F(
+                    "truecaller_match_output",
+                    "True caller match — output",
+                    type=FieldType.SELECT,
+                    options=["Positive", "Negative", "NA"],
+                    col_span=4,
+                ),
+                NARRATIVE("other_observation", "Any other observation"),
                 NARRATIVE("vicinity_remarks", "Vicinity check", doc="vicinity_remarks"),
-                NARRATIVE("overall_remarks", "Overall observations", doc="overall_remarks"),
+                NARRATIVE(
+                    "overall_remarks",
+                    "Conclusion of the case as per investigation (Positive / Negative)",
+                    doc="overall_remarks",
+                ),
+                NARRATIVE(
+                    "negative_suspicious_reasons",
+                    "Detailed reasons for Negative and Suspicious",
+                    doc="outcome_reason",
+                ),
+            ],
+        ),
+        S(
+            "mandatory_remarks",
+            "(G) Mandatory Remarks",
+            [
+                F("policy_taken_through", "Policy taken through"),
+                F(
+                    "premium_payment_credit_card",
+                    "Premium Payment Mode: In case of Credit card : Name of Bank",
+                ),
             ],
         ),
         outcome_section(),
@@ -802,6 +873,7 @@ HDFC_PROFILE_CHECK = T(
             "vicinity_check",
             "Vicinity Check",
             [
+                F("la_father_husband_name", "Father's / Husband's Name (as per vicinity check)"),
                 NARRATIVE(
                     "vicinity_remarks",
                     "Discussion and conclusion from relatives / neighbourhood / nearby houses",
@@ -815,7 +887,18 @@ HDFC_PROFILE_CHECK = T(
                 ),
             ],
         ),
-        S("identification", "Identification and confirmation", _HDFC_IDENTIFICATION),
+        S(
+            "identification",
+            "Identification and confirmation",
+            [
+                *_HDFC_IDENTIFICATION,
+                F(
+                    "medical_illness_duration",
+                    "Duration of illness (mandatory if medical adversity)",
+                    col_span=12,
+                ),
+            ],
+        ),
         S(
             "agency_findings",
             "Investigation Agency Overall Findings",
@@ -858,7 +941,7 @@ HDFC_PROFILE_CHECK = T(
                 ),
                 F(
                     "doc_declarations",
-                    "All declarations collected with the LA photo",
+                    "All declarations to be collected with the LA photo",
                     type=FieldType.SELECT,
                     options=EVIDENCE_STATUS,
                 ),
@@ -959,18 +1042,15 @@ HSBC_PRE_ISSUANCE = T(
                 F("la_dob", "LA date of birth", type=FieldType.DATE, doc="la_dob"),
                 NARRATIVE(
                     "health_lifestyle",
-                    "LA health condition and lifestyle (tobacco / alcohol / smoking / "
-                    "swimming / diving etc.)",
+                    "LA Health Condition and lifestyle (any adversity – history of Tobacco/ Alcohol or Smoking / swimming / diving etc.)",
                 ),
                 NARRATIVE(
                     "disease_details",
-                    "If LA not healthy — name of disease, duration, place of treatment "
-                    "(hospital and doctor name)",
+                    "In case LA not healthy – Name of disease/ duration/ Place of treatment (hospital and Doctor name)",
                 ),
                 NARRATIVE(
                     "medical_history",
-                    "Any history of medical investigation, surgery or treatment in the "
-                    "past or planned in the near future",
+                    "Any history of medical investigation, surgery or treatment in past or planned in near future (even if it was a minor or major)",
                 ),
                 NARRATIVE("family_medical_history", "Family medical history"),
                 F(
@@ -997,7 +1077,7 @@ HSBC_PRE_ISSUANCE = T(
                     type=FieldType.SELECT,
                     options=OWNERSHIP,
                 ),
-                F("years_at_residence", "No. of years at current residence"),
+                F("years_at_residence", "No of Year at Current Residence"),
                 F(
                     "financial_status",
                     "Financial status of Life Assured",
@@ -1020,7 +1100,7 @@ HSBC_PRE_ISSUANCE = T(
                 ),
                 F(
                     "organization_name",
-                    "Organisation name (employer) and nature of work (if salaried)",
+                    "Organization Name (Employer Name) and nature of work (In case Salaried)",
                 ),
                 F("self_employed_details", "Self employed (firm name, business type and address)"),
                 F("annual_income", "Annual income", doc="la_annual_income"),
@@ -1809,6 +1889,51 @@ ICICI_LMS = T(
 # --------------------------------------------------------------------------- #
 # 6.11 Kotak Life — Detailed Investigation [Pre-Claims] Report
 # --------------------------------------------------------------------------- #
+def _kotak_proposal_row(key: str, label: str, prefill: str | None = None) -> list[F]:
+    """Each Kotak proposal check row has 5 columns across the table."""
+    return [
+        F(f"{key}_proposal", f"{label} — in Proposal Form", prefill=prefill, col_span=3),
+        F(f"{key}_profile", f"{label} — during Profile check", col_span=3),
+        F(
+            f"{key}_discrepancy",
+            f"{label} — discrepancy noted",
+            type=FieldType.SELECT,
+            options=YES_NO_NA,
+            col_span=2,
+        ),
+        F(
+            f"{key}_evidence_received",
+            f"{label} — evidence received",
+            type=FieldType.SELECT,
+            options=YES_NO_NA,
+            col_span=2,
+        ),
+        F(f"{key}_evidence", f"{label} — specify evidence", col_span=2),
+    ]
+
+
+_KOTAK_PROPOSAL_FIELDS: list[F] = []
+for _k_key, _k_label, _k_prefill in (
+    ("la_name", "Name", "life_assured_name"),
+    ("dob_age", "Date of birth (Age)", None),
+    ("income", "Income", None),
+    ("occupation", "Occupation", None),
+    ("workplace_address", "Work Place Address", None),
+    (
+        "health_hospitalization",
+        "Health, Hospitalization details (past hospitalization details-if any)",
+        None,
+    ),
+    ("marital_status", "Marital Status", None),
+    ("qualification", "Qualification / Education", None),
+    ("address", "Address", "address"),
+    ("nominee", "Nominee / Beneficiary", "nominee_name"),
+    ("pep", "PEP – Political exposed person", None),
+    ("hazardous_hobbies", "Hazardous hobbies – if any", None),
+):
+    _KOTAK_PROPOSAL_FIELDS.extend(_kotak_proposal_row(_k_key, _k_label, _k_prefill))
+
+
 KOTAK_PRE_CLAIM = T(
     code="KOTAK_PRE_CLAIM",
     name="Kotak Life — Detailed Investigation [Pre-Claims] Report",
@@ -1830,6 +1955,7 @@ KOTAK_PRE_CLAIM = T(
                     doc="outcome",
                 ),
                 F("decision_specify", "Please specify", col_span=12, doc="outcome_reason"),
+                F("meeting_with_la_done", "Please specify — Meeting with LA done", col_span=12),
             ],
         ),
         S(
@@ -1845,25 +1971,15 @@ KOTAK_PRE_CLAIM = T(
         ),
         S(
             "proposal_verification",
-            "Proposal verification",
+            "Personal details of the insured — proposal vs profile check",
             [
-                TABLE(
-                    "proposal_matrix",
-                    "Personal details of the insured — proposal vs profile check",
-                    PROPOSAL_MATCH_COLUMNS,
-                ),
+                *_KOTAK_PROPOSAL_FIELDS,
                 NARRATIVE(
                     "discrepancy_details",
                     "Please specify in detail any considerable difference or "
                     "discrepancy in the above details",
                 ),
             ],
-            description=(
-                "Compare each detail as stated in the proposal form against what the "
-                "profile check established: name, DOB/age, income, occupation, "
-                "workplace address, health and hospitalisation, marital status, "
-                "qualification, address, nominee, PEP and hazardous hobbies."
-            ),
         ),
         S(
             "family_history",
@@ -1959,12 +2075,49 @@ KOTAK_PRE_CLAIM = T(
             "documents_procured",
             "Documents Procured / Collected",
             [
+                F("doc_age_proof", "Age Proof", type=FieldType.SELECT, options=EVIDENCE_STATUS),
+                F(
+                    "doc_income_proof",
+                    "Occupation and Income Proof",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_customer_photos",
+                    "Customer Live Photo, Workplace Photo",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_medical_evidence",
+                    "Medical Evidence – If any",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_other_policy",
+                    "Other Insurance policy - If any",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_death_certificate",
+                    "Death Certificate (if applicable)",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_family_kyc",
+                    "Family/Nominee KYC (Age/identity)",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
                 TABLE(
                     "documents_collected",
-                    "Documents collected",
+                    "Additional documents collected",
                     DOCUMENT_COLUMNS,
                     doc="documents_collected",
-                )
+                ),
             ],
         ),
         photographs_section(["First visit photographs", "Second visit photographs"]),
@@ -1974,15 +2127,15 @@ KOTAK_PRE_CLAIM = T(
 
 
 # --------------------------------------------------------------------------- #
-# 6.12 Kotak Life — Discreet Check
+# 6.12 ICICI Prudential — Discreet Check
 #
-# The source document is "Kotak Discreate Cheak.docx"; it was previously filed
-# under ICICI, which put a Kotak form on the wrong client's menu.
+# The source document is "Kotak Discreate Cheak.docx" (header: ICICI
+# Prudential Life Insurance Company Ltd., Discreet Check — KRN).
 # --------------------------------------------------------------------------- #
 ICICI_DISCREET = T(
-    code="KOTAK_DISCREET_CHECK",
-    name="Kotak Life — Discreet Check Report",
-    company="KOTAK",
+    code="ICICI_DISCREET_CHECK",
+    name="ICICI Prudential — Discreet Check Report",
+    company="ICICI",
     case_type="DISCREET_CHECK",
     source_document="investigation_docs/Kotak Discreate Cheak.docx",
     sections=[
@@ -2005,26 +2158,26 @@ ICICI_DISCREET = T(
             "la_details",
             "Life Assured details",
             [
-                BANK("life_assured_name", "Name (as per proposal)", "life_assured_name"),
-                F("name_if_different", "If different from proposal"),
-                F("dob_age_proposal", "DOB / age (as per proposal)", doc="la_dob"),
-                F("dob_age_if_different", "If different from proposal"),
+                BANK("life_assured_name", "Name", "life_assured_name"),
+                F("life_assured_name_details", "Name — if different from proposal"),
+                F("dob_age_proposal", "DOB / age", doc="la_dob"),
+                F("dob_age_proposal_details", "DOB / age — if different from proposal"),
                 BANK(
                     "address_proposal",
-                    "Address (as per proposal)",
+                    "Address",
                     "address",
                     type=FieldType.TEXTAREA,
                     doc="la_address",
                     col_span=12,
                 ),
                 F(
-                    "address_if_different",
-                    "If different from proposal",
+                    "address_proposal_details",
+                    "Address — if different from proposal",
                     type=FieldType.TEXTAREA,
                     col_span=12,
                 ),
-                F("education_proposal", "Education (as per proposal)", doc="la_qualification"),
-                F("education_if_different", "If different from proposal"),
+                F("education_proposal", "Education", doc="la_qualification"),
+                F("education_proposal_details", "Education — if different from proposal"),
             ],
         ),
         S(
@@ -2107,7 +2260,12 @@ PNB_PRE_CLAIM = T(
                     type=FieldType.DATE,
                     doc="report_submission_date",
                 ),
-                F("overall_status", "Overall status", col_span=12, doc="conclusion"),
+                F(
+                    "overall_status",
+                    "Meeting is done with LA",
+                    col_span=12,
+                    doc="conclusion",
+                ),
                 BANK("life_assured_name", "LA Name", "life_assured_name"),
                 BANK(
                     "la_address",

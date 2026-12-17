@@ -11,10 +11,233 @@ import {
   X,
 } from "lucide-react";
 import { api, errorMessage } from "./api";
+import { compressImageFile, formatFileSize } from "./imageCompress";
 import { Field, Modal, SelectInput, TextInput, useToast } from "./ui";
-import { DOCUMENT_CATEGORIES, asOptions } from "./types";
+import { DOCUMENT_CATEGORIES, asOptions, type CaseDocument } from "./types";
 
 type Source = "camera" | "file";
+
+function isImageDocument(doc: CaseDocument): boolean {
+  if (doc.content_type?.toLowerCase().startsWith("image/")) return true;
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(doc.display_name || "");
+}
+
+/** Fetches a protected case photo with the session token for preview display. */
+function AuthPhotoThumb({
+  caseId,
+  documentId,
+  alt,
+}: {
+  caseId: string;
+  documentId: string;
+  alt: string;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    api
+      .get(`/cases/${caseId}/documents/${documentId}/download`, {
+        responseType: "blob",
+      })
+      .then((res) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(res.data as Blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setSrc(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [caseId, documentId]);
+
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      style={{
+        width: 72,
+        height: 72,
+        objectFit: "cover",
+        borderRadius: 8,
+        border: "1px solid var(--line)",
+        flexShrink: 0,
+      }}
+    />
+  );
+}
+
+/**
+ * Direct form photo slot: lets office users pick an image directly from
+ * their PC (auto-uploaded into Case Documents) or choose from already-uploaded
+ * images on this case — with live thumbnail preview.
+ */
+export function InlinePhotoField({
+  caseId,
+  fieldLabel,
+  value,
+  disabled,
+  canUpload,
+  uploadedDocs,
+  onChange,
+  onOpenFullUploader,
+}: {
+  caseId: string;
+  fieldLabel: string;
+  value: string;
+  disabled: boolean;
+  canUpload?: boolean;
+  uploadedDocs: CaseDocument[];
+  onChange: (nextName: string) => void;
+  onOpenFullUploader?: () => void;
+}) {
+  const client = useQueryClient();
+  const toast = useToast();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const images = uploadedDocs.filter(isImageDocument);
+  const matchedDoc = images.find((d) => d.display_name === value);
+
+  async function handleFile(file: File) {
+    setUploading(true);
+    try {
+      const { file: ready, compressedBytes } = await compressImageFile(file, {
+        maxDimension: 1400,
+        quality: 0.8,
+      });
+      const data = new FormData();
+      data.append("file", ready);
+      data.append("category", "PHOTOGRAPH");
+      data.append("description", fieldLabel);
+      const res = await api
+        .post<{ display_name?: string }>(`/cases/${caseId}/documents`, data)
+        .then((r) => r.data);
+      await client.invalidateQueries({ queryKey: ["case-documents", caseId] });
+      await client.invalidateQueries({ queryKey: ["case", caseId] });
+      const finalName = res?.display_name || ready.name;
+      onChange(finalName);
+      toast.success(`"${finalName}" compressed (${formatFileSize(compressedBytes)}) & attached.`);
+    } catch (error) {
+      toast.error(errorMessage(error));
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+        padding: 10,
+        borderRadius: 10,
+        border: "1px solid var(--line)",
+        background: "var(--surface-2, #f8fafc)",
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={(event) => {
+          const picked = event.target.files?.[0];
+          if (picked) void handleFile(picked);
+          event.target.value = "";
+        }}
+      />
+
+      {matchedDoc && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <AuthPhotoThumb
+            caseId={caseId}
+            documentId={matchedDoc.id}
+            alt={matchedDoc.display_name}
+          />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <b style={{ display: "block", fontSize: 13, wordBreak: "break-word" }}>
+              {matchedDoc.display_name}
+            </b>
+            <small style={{ color: "var(--muted)" }}>
+              {(matchedDoc.size_bytes / 1024).toFixed(0)} KB · Attached to Word/PDF report
+            </small>
+          </div>
+          {!disabled && (
+            <button
+              type="button"
+              className="secondary small"
+              onClick={() => onChange("")}
+            >
+              <X size={14} /> Clear
+            </button>
+          )}
+        </div>
+      )}
+
+      {!matchedDoc && value && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <small style={{ color: "var(--ink)" }}>Selected: <b>{value}</b></small>
+          {!disabled && (
+            <button type="button" className="secondary small" onClick={() => onChange("")}>
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+        {canUpload && !disabled && (
+          <button
+            type="button"
+            className="primary small"
+            disabled={uploading}
+            onClick={() => inputRef.current?.click()}
+          >
+            <UploadCloud size={14} />{" "}
+            {uploading ? "Uploading…" : matchedDoc ? "Replace photo" : "Upload photo from PC"}
+          </button>
+        )}
+
+        {images.length > 0 && !disabled && (
+          <div style={{ minWidth: 210, flex: 1 }}>
+            <SelectInput
+              value={matchedDoc ? matchedDoc.display_name : ""}
+              onChange={(next) => next && onChange(next)}
+              options={images.map((doc) => ({
+                value: doc.display_name,
+                label: `Use uploaded: ${doc.display_name}`,
+              }))}
+            />
+          </div>
+        )}
+
+        {canUpload && !disabled && onOpenFullUploader && (
+          <button
+            type="button"
+            className="text-link"
+            style={{ fontSize: 12 }}
+            onClick={onOpenFullUploader}
+          >
+            Camera / PDF modal
+          </button>
+        )}
+      </div>
+
+      {!images.length && !value && (
+        <small style={{ color: "var(--muted)" }}>
+          Choose a photo from your computer — it uploads automatically and appears in the final Word/PDF report.
+        </small>
+      )}
+    </div>
+  );
+}
 
 /**
  * Evidence capture for a field visit.
@@ -41,7 +264,7 @@ export function EvidenceDialog({
   const client = useQueryClient();
   const toast = useToast();
 
-  const [source, setSource] = useState<Source>("camera");
+  const [source, setSource] = useState<Source>("file");
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [category, setCategory] = useState("PHOTOGRAPH");
@@ -67,7 +290,7 @@ export function EvidenceDialog({
   const reset = useCallback(() => {
     setFile(null);
     setDescription("");
-    setSource("camera");
+    setSource("file");
   }, []);
 
   const upload = useMutation({
@@ -98,7 +321,13 @@ export function EvidenceDialog({
 
   async function takePhoto() {
     const shot = await camera.capture();
-    if (shot) setFile(shot);
+    if (shot) {
+      const { file: ready } = await compressImageFile(shot, {
+        maxDimension: 1400,
+        quality: 0.8,
+      });
+      setFile(ready);
+    }
   }
 
   function close() {
@@ -109,8 +338,8 @@ export function EvidenceDialog({
   return (
     <Modal
       open={open}
-      title="Add evidence"
-      subtitle="Take a photo on the spot, or attach a file. The location is recorded with it."
+      title="Upload photo or document"
+      subtitle="Choose an image or file from your computer, or take a photo."
       onClose={close}
       footer={
         <>
@@ -215,7 +444,18 @@ export function EvidenceDialog({
             type="file"
             accept=".pdf,.jpg,.jpeg,.png,.webp,.docx,.xlsx"
             hidden
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            onChange={async (event) => {
+              const picked = event.target.files?.[0];
+              if (!picked) {
+                setFile(null);
+                return;
+              }
+              const { file: ready } = await compressImageFile(picked, {
+                maxDimension: 1400,
+                quality: 0.8,
+              });
+              setFile(ready);
+            }}
           />
           <button
             type="button"
@@ -234,13 +474,13 @@ export function EvidenceDialog({
         <span>
           {location.error ? (
             <>
-              <b>No location</b>
-              <small>{location.error}</small>
+              <b>Location optional</b>
+              <small>Uploads normally without GPS ({location.error})</small>
             </>
           ) : location.latitude === null ? (
             <>
-              <b>Finding your location…</b>
-              <small>The photo is stamped with it automatically.</small>
+              <b>Checking optional location…</b>
+              <small>If allowed, GPS coordinates save automatically.</small>
             </>
           ) : (
             <>

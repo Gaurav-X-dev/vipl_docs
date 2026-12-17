@@ -41,6 +41,8 @@ logs/*.log
 storage/imports/**
 storage/case_documents/**
 storage/generated_documents/**
+storage/staff_documents/**
+storage/document_templates/tagged.backup-*/
 !storage/**/.gitkeep
 
 # ---------------------------------------------------------------- OS junk

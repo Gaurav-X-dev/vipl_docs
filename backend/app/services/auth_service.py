@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import jwt
 from fastapi import Request
@@ -23,14 +23,170 @@ from app.core.security import (
     verify_password,
 )
 from app.models.audit import UserActivity
-from app.models.enums import AuditAction
+from app.models.enums import ActivityAction, AuditAction
 from app.models.rbac import Role
 from app.models.user import LoginAttempt, User, UserSession
-from app.services import audit_service
+from app.services import audit_service, settings_service
 from app.utils.dates import utcnow
 
 #: Deliberately vague — never reveal whether an email exists.
 INVALID_CREDENTIALS = "The email address or password is incorrect."
+
+PRESENCE_ACTIONS = (
+    ActivityAction.USER_ACTIVE.value,
+    ActivityAction.USER_INACTIVE.value,
+)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+async def _latest_presence_event(
+    session: AsyncSession, user_id: uuid.UUID
+) -> UserActivity | None:
+    result = await session.execute(
+        select(UserActivity)
+        .where(
+            UserActivity.user_id == user_id,
+            UserActivity.activity_type.in_(PRESENCE_ACTIONS),
+        )
+        .order_by(UserActivity.created_at.desc())
+        .limit(1)
+    )
+    return result.scalar_one_or_none()
+
+
+async def _ensure_presence_transition(
+    session: AsyncSession,
+    user: User,
+    *,
+    previous_activity: datetime | None,
+    timeout_minutes: int,
+    now: datetime,
+    reason_on_active: str,
+    session_id: uuid.UUID | None = None,
+    ip_address: str | None = None,
+    page: str | None = None,
+) -> None:
+    """Keep USER_ACTIVE / USER_INACTIVE transition rows accurate on resume/login."""
+    latest = await _latest_presence_event(session, user.id)
+    prev_utc = _as_utc(previous_activity)
+    cutoff = now - timedelta(minutes=timeout_minutes)
+
+    if prev_utc is not None and prev_utc < cutoff:
+        inactive_at = min(now - timedelta(seconds=1), prev_utc + timedelta(minutes=timeout_minutes))
+        if latest is None or latest.activity_type == ActivityAction.USER_ACTIVE.value:
+            session.add(
+                UserActivity(
+                    user_id=user.id,
+                    session_id=session_id,
+                    activity_type=ActivityAction.USER_INACTIVE.value,
+                    user_label=user.full_name,
+                    module="Presence",
+                    summary=f"Became Inactive (Idle timeout after {timeout_minutes}m)",
+                    detail=f"Last activity at {prev_utc.isoformat()}",
+                    created_at=inactive_at,
+                )
+            )
+            latest = None  # Force emitting USER_ACTIVE below
+
+    if latest is None or latest.activity_type != ActivityAction.USER_ACTIVE.value:
+        session.add(
+            UserActivity(
+                user_id=user.id,
+                session_id=session_id,
+                activity_type=ActivityAction.USER_ACTIVE.value,
+                user_label=user.full_name,
+                module="Presence",
+                summary=reason_on_active,
+                page=page,
+                ip_address=ip_address,
+                created_at=now,
+            )
+        )
+
+
+async def sync_idle_inactivity(
+    session: AsyncSession,
+    timeout_minutes: int | None = None,
+    *,
+    commit: bool = False,
+) -> int:
+    """Materialise ``USER_INACTIVE`` rows for users whose heartbeat crossed the idle threshold."""
+    timeout = (
+        timeout_minutes
+        if timeout_minutes is not None
+        else await settings_service.get_int(session, "staff_online_timeout_minutes", 5)
+    )
+    now = utcnow()
+    cutoff = now - timedelta(minutes=timeout)
+    stale_users = (
+        (
+            await session.execute(
+                select(User).where(
+                    User.last_activity_at.is_not(None),
+                    User.last_activity_at < cutoff,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not stale_users:
+        return 0
+
+    user_ids = [u.id for u in stale_users]
+    activity_rows = (
+        (
+            await session.execute(
+                select(UserActivity)
+                .where(
+                    UserActivity.user_id.in_(user_ids),
+                    UserActivity.activity_type.in_(PRESENCE_ACTIONS),
+                )
+                .order_by(UserActivity.created_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest_by_user: dict[uuid.UUID, UserActivity] = {}
+    for row in activity_rows:
+        if row.user_id not in latest_by_user:
+            latest_by_user[row.user_id] = row
+
+    inserted = 0
+    for account in stale_users:
+        latest = latest_by_user.get(account.id)
+        last_utc = _as_utc(account.last_activity_at)
+        if last_utc is None:
+            continue
+        if latest is not None and latest.activity_type == ActivityAction.USER_INACTIVE.value:
+            latest_utc = _as_utc(latest.created_at)
+            if latest_utc is not None and latest_utc >= last_utc:
+                continue
+        inactive_at = min(now, last_utc + timedelta(minutes=timeout))
+        session.add(
+            UserActivity(
+                user_id=account.id,
+                activity_type=ActivityAction.USER_INACTIVE.value,
+                user_label=account.full_name,
+                module="Presence",
+                summary=f"Became Inactive (Idle timeout after {timeout}m)",
+                detail=f"Last heartbeat at {last_utc.isoformat()}",
+                created_at=inactive_at,
+            )
+        )
+        inserted += 1
+
+    if inserted:
+        await session.flush()
+        if commit:
+            await session.commit()
+    return inserted
 
 
 def _hash_token(token: str) -> str:
@@ -205,12 +361,35 @@ async def login(
     )
     session_row.refresh_token_hash = _hash_token(refresh_token)
 
+    previous_activity = user.last_activity_at
+    timeout_minutes = await settings_service.get_int(session, "staff_online_timeout_minutes", 5)
+
     user.last_login_at = now
     user.last_activity_at = now
     user.last_login_ip = context.get("ip_address")
     user.failed_login_count = 0
     user.locked_until = None
 
+    await _ensure_presence_transition(
+        session,
+        user,
+        previous_activity=previous_activity,
+        timeout_minutes=timeout_minutes,
+        now=now,
+        reason_on_active=f"Became Active (Signed in · {session_row.device_label or 'Web'})",
+        session_id=session_row.id,
+        ip_address=context.get("ip_address"),
+    )
+    from app.services import activity_service
+
+    geo_lat, geo_lon = (
+        activity_service._parse_geo_headers(request) if request is not None else (None, None)
+    )
+    loc_label = (
+        f"GPS {geo_lat:.5f}, {geo_lon:.5f}"
+        if geo_lat is not None and geo_lon is not None
+        else activity_service._classify_ip_location(context.get("ip_address"))
+    )
     session.add(
         UserActivity(
             user_id=user.id,
@@ -219,7 +398,13 @@ async def login(
             user_label=user.full_name,
             module="Authentication",
             summary="Signed in",
+            detail=f"Device: {session_row.device_label or 'Web browser'}",
+            page="/api/v1/auth/login",
             ip_address=context.get("ip_address"),
+            device_label=session_row.device_label,
+            location_label=loc_label,
+            geo_latitude=geo_lat,
+            geo_longitude=geo_lon,
         )
     )
     await _record_attempt(
@@ -272,9 +457,21 @@ async def refresh(
     if user is None or not user.is_active or not user.login_enabled:
         raise AuthenticationError("This account is no longer active.")
 
+    now = utcnow()
+    previous_activity = user.last_activity_at
+    timeout_minutes = await settings_service.get_int(session, "staff_online_timeout_minutes", 5)
     access_token, expires_at = create_token(str(user.id), "access", session_id=str(session_row.id))
-    session_row.last_seen_at = utcnow()
-    user.last_activity_at = utcnow()
+    session_row.last_seen_at = now
+    user.last_activity_at = now
+    await _ensure_presence_transition(
+        session,
+        user,
+        previous_activity=previous_activity,
+        timeout_minutes=timeout_minutes,
+        now=now,
+        reason_on_active="Became Active (Session refreshed)",
+        session_id=session_row.id,
+    )
     await session.commit()
     return user, access_token, expires_at
 
@@ -296,6 +493,23 @@ async def logout(
             update(UserSession)
             .where(UserSession.user_id == user.id, UserSession.is_active.is_(True))
             .values(is_active=False, ended_at=now)
+        )
+
+    latest_presence = await _latest_presence_event(session, user.id)
+    if (
+        latest_presence is None
+        or latest_presence.activity_type == ActivityAction.USER_ACTIVE.value
+    ):
+        session.add(
+            UserActivity(
+                user_id=user.id,
+                session_id=session_id,
+                activity_type=ActivityAction.USER_INACTIVE.value,
+                user_label=user.full_name,
+                module="Presence",
+                summary="Became Inactive (Signed out)",
+                created_at=now,
+            )
         )
 
     user.last_logout_at = now
@@ -335,12 +549,25 @@ async def heartbeat(
 ) -> None:
     """Refresh the activity stamp behind the green/red status indicator."""
     now = utcnow()
+    previous_activity = user.last_activity_at
+    timeout_minutes = await settings_service.get_int(session, "staff_online_timeout_minutes", 5)
     user.last_activity_at = now
     if session_id is not None:
         session_row = await session.get(UserSession, session_id)
         if session_row is not None:
             session_row.last_seen_at = now
     context = audit_service.request_context(request)
+    await _ensure_presence_transition(
+        session,
+        user,
+        previous_activity=previous_activity,
+        timeout_minutes=timeout_minutes,
+        now=now,
+        reason_on_active="Became Active (Online)",
+        session_id=session_id,
+        ip_address=context.get("ip_address"),
+        page=page,
+    )
     session.add(
         UserActivity(
             user_id=user.id,
@@ -431,6 +658,8 @@ async def admin_reset_password(
 
 
 async def current_user_payload(session: AsyncSession, user: User) -> dict:
+    from pathlib import Path
+
     employee = user.employee
     return {
         "id": user.id,
@@ -443,9 +672,16 @@ async def current_user_payload(session: AsyncSession, user: User) -> dict:
         "last_login_at": user.last_login_at,
         "roles": [{"id": role.id, "code": role.code, "name": role.name} for role in user.roles],
         "permissions": sorted(user.permission_codes),
+        "employee_id": employee.id if employee else None,
         "employee_code": employee.employee_code if employee else None,
         "department": (employee.department.name if employee and employee.department else None),
         "designation": (employee.designation.name if employee and employee.designation else None),
+        "has_profile_photo": bool(employee and employee.profile_photo_path),
+        "profile_photo_name": (
+            Path(employee.profile_photo_path).name
+            if employee and employee.profile_photo_path
+            else None
+        ),
     }
 
 

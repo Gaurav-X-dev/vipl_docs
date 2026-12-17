@@ -8,7 +8,6 @@ from typing import Any
 
 from fastapi import Request
 from sqlalchemy import Select, and_, func, or_, select, update
-from sqlalchemy import case as case_expr
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -216,6 +215,13 @@ def build_case_query(
     if filters.awaiting_office:
         statement = statement.where(
             Case.status == CaseStatus.AWAITING_OFFICE_ASSIGNMENT
+        )
+    if filters.unclaimed_office:
+        statement = statement.where(
+            Case.office_staff_id.is_(None),
+            Case.status.in_(
+                [CaseStatus.REPORT_SUBMITTED, CaseStatus.AWAITING_OFFICE_ASSIGNMENT]
+            ),
         )
     if filters.my_desk and user is not None:
         statement = statement.where(
@@ -671,8 +677,7 @@ async def close_stage_assignments(
 
 
 def _case_link(case: Case) -> str:
-    segment = "death-claims" if case.category == CaseCategory.DEATH_CLAIM else "investigations"
-    return f"/{segment}/{case.id}"
+    return f"/cases/{case.id}"
 
 
 # --------------------------------------------------------------------------- #
@@ -737,6 +742,10 @@ async def change_status(
         if case.field_submitted_at is None:
             case.field_submitted_at = now
             case.visit_status = VisitStatus.SUBMITTED_TO_OFFICE
+    if target == CaseStatus.CORRECTION_REQUIRED:
+        case.field_submitted_at = None
+        if case.visit_status == VisitStatus.SUBMITTED_TO_OFFICE:
+            case.visit_status = VisitStatus.FORM_COMPLETED
     if target == CaseStatus.VERIFIED:
         case.verified_at = now
         case.reviewed_by_id = actor.id
@@ -874,41 +883,56 @@ async def add_note(
 # Workload helpers used by assignment screens and the dashboard
 # --------------------------------------------------------------------------- #
 async def workload_by_user(session: AsyncSession) -> dict[uuid.UUID, dict[str, int]]:
-    """Per-investigator open / WIP / RIP / completed / overdue counts."""
+    """Per-staff open / WIP / RIP / completed / overdue counts (field + office)."""
     now = utcnow()
-
-    def _count_if(condition) -> Any:
-        return func.sum(case_expr((condition, 1), else_=0))
-
-    result = await session.execute(
-        select(
-            Case.assigned_to_id,
-            func.count().label("total"),
-            _count_if(Case.status.in_(list(OPEN_STATUSES))).label("open"),
-            _count_if(Case.status.in_(list(WIP_STATUSES))).label("wip"),
-            _count_if(Case.status.in_(list(RIP_STATUSES))).label("rip"),
-            _count_if(Case.status == CaseStatus.COMPLETED).label("completed"),
-            _count_if(
-                and_(
-                    Case.due_at.is_not(None),
-                    Case.due_at < now,
-                    Case.status.notin_(list(CLOSED_STATUSES)),
+    rows = (
+        await session.execute(
+            select(
+                Case.assigned_to_id,
+                Case.office_staff_id,
+                Case.status,
+                Case.due_at,
+            ).where(
+                or_(
+                    Case.assigned_to_id.is_not(None),
+                    Case.office_staff_id.is_not(None),
                 )
-            ).label("overdue"),
+            )
         )
-        .where(Case.assigned_to_id.is_not(None))
-        .group_by(Case.assigned_to_id)
-    )
+    ).all()
+
     workload: dict[uuid.UUID, dict[str, int]] = {}
-    for row in result:
-        workload[row.assigned_to_id] = {
-            "total": int(row.total or 0),
-            "open": int(row.open or 0),
-            "wip": int(row.wip or 0),
-            "rip": int(row.rip or 0),
-            "completed": int(row.completed or 0),
-            "overdue": int(row.overdue or 0),
-        }
+    for assigned_id, office_id, status, due_at in rows:
+        owners = {owner_id for owner_id in (assigned_id, office_id) if owner_id is not None}
+        due_utc = ensure_utc(due_at)
+        is_open = status in OPEN_STATUSES
+        is_wip = status in WIP_STATUSES
+        is_rip = status in RIP_STATUSES
+        is_completed = status == CaseStatus.COMPLETED
+        is_overdue = bool(due_utc is not None and due_utc < now and status not in CLOSED_STATUSES)
+        for owner_id in owners:
+            bucket = workload.setdefault(
+                owner_id,
+                {
+                    "total": 0,
+                    "open": 0,
+                    "wip": 0,
+                    "rip": 0,
+                    "completed": 0,
+                    "overdue": 0,
+                },
+            )
+            bucket["total"] += 1
+            if is_open:
+                bucket["open"] += 1
+            if is_wip:
+                bucket["wip"] += 1
+            if is_rip:
+                bucket["rip"] += 1
+            if is_completed:
+                bucket["completed"] += 1
+            if is_overdue:
+                bucket["overdue"] += 1
     return workload
 
 

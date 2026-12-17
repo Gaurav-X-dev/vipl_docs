@@ -320,6 +320,12 @@
 .toast.error > svg {
   color: var(--alert);
 }
+.toast.warning {
+  border-left-color: var(--warn);
+}
+.toast.warning > svg {
+  color: var(--warn);
+}
 .toast.info > svg {
   color: var(--navy);
 }
@@ -425,13 +431,6 @@
 }
 
 /* ------------------------------------------------------------- Data views */
-.filters {
-  flex-wrap: wrap;
-  align-items: flex-end;
-}
-.filters .field {
-  min-width: 150px;
-}
 .filters-note {
   display: flex;
   align-items: center;
@@ -1108,4 +1107,210 @@ code {
   .skeleton-row span {
     animation: none;
   }
+}
+
+/* ----------------------------------------------------- Links, pills & audit */
+.table-link {
+  color: var(--brand-700);
+  font-weight: 600;
+  text-decoration: none;
+}
+.table-link:hover {
+  text-decoration: underline;
+  color: var(--brand-800);
+}
+.pill-meta {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.audit-changes {
+  margin-top: 4px;
+}
+.audit-changes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.audit-changes-head h4 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.audit-json-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+}
+.audit-json-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.diff-table th,
+.diff-table td {
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: top;
+}
+.diff-table thead th {
+  background: var(--surface-2);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-3);
+}
+.diff-table tbody th {
+  width: 24%;
+  font-weight: 600;
+  color: var(--ink-2);
+  background: #fafbfd;
+}
+.diff-row-changed td.diff-old {
+  background: #fff7f7;
+  color: #8f2d2d;
+}
+.diff-row-changed td.diff-new {
+  background: #f2fbf7;
+  color: #0e6045;
+  font-weight: 500;
+}
+.audit-empty-diff {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* Audit action badge tones */
+.badge-login,
+.badge-staff-created,
+.badge-staff-enabled,
+.badge-case-created,
+.badge-case-imported,
+.badge-import-committed,
+.badge-document-generated {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: var(--ok);
+}
+.badge-case-assigned,
+.badge-case-reassigned,
+.badge-case-submitted-to-office,
+.badge-case-office-assigned,
+.badge-case-office-reassigned,
+.badge-case-status-changed,
+.badge-staff-updated,
+.badge-form-updated,
+.badge-form-submitted,
+.badge-document-uploaded,
+.badge-role-changed,
+.badge-permission-changed,
+.badge-settings-changed,
+.badge-template-changed {
+  background: var(--info-bg);
+  border-color: var(--info-line);
+  color: var(--info);
+}
+.badge-login-failed,
+.badge-staff-disabled,
+.badge-case-deleted,
+.badge-document-deleted,
+.badge-data-purged,
+.badge-import-rolled-back {
+  background: var(--alert-bg);
+  border-color: var(--alert-line);
+  color: var(--alert);
+}
+
+/* Staff avatar images, ID proof preview & roles */
+.avatar.has-photo {
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.avatar.has-photo img,
+.staff-photo-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.avatar.avatar-lg {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  font-size: 18px;
+  flex-shrink: 0;
+}
+.staff-photo-uploader {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+}
+.staff-photo-uploader > div {
+  flex: 1;
+  min-width: 0;
+}
+.staff-photo-uploader strong {
+  display: block;
+  font-size: 13px;
+  color: var(--ink);
+}
+.staff-photo-uploader small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.id-proof-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.id-proof-preview {
+  max-width: 220px;
+  max-height: 140px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  object-fit: cover;
+  background: var(--surface-2);
+}
+.role-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.role-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.user-person-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }

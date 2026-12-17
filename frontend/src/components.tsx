@@ -1,22 +1,31 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, Search } from "lucide-react";
+import { api } from "./api";
 
 export function PageHeader({
   title,
   subtitle,
+  eyebrow,
   actions,
 }: {
   title: string;
   subtitle?: string;
+  eyebrow?: string;
   actions?: ReactNode;
 }) {
   return (
     <header className="page-header">
-      <div>
+      <div className="page-header-copy">
+        {eyebrow && (
+          <span className="page-header-eyebrow">
+            <i />
+            {eyebrow}
+          </span>
+        )}
         <h1>{title}</h1>
         {subtitle && <p>{subtitle}</p>}
       </div>
-      <div className="actions">{actions}</div>
+      {actions && <div className="actions">{actions}</div>}
     </header>
   );
 }
@@ -110,9 +119,9 @@ export function Status({ value, label }: { value: string; label?: string }) {
 }
 export function Online({ online, label }: { online: boolean; label?: string }) {
   return (
-    <span className="online">
+    <span className="online" title={online ? "Active (Online)" : "Offline"}>
       <i className={online ? "dot on" : "dot"} />
-      {label || (online ? "Online" : "Offline")}
+      {label !== undefined ? label : online ? "Online" : "Offline"}
     </span>
   );
 }
@@ -157,3 +166,77 @@ export const fmtDateTime = (value?: string) =>
     : "—";
 export const num = (value: unknown) =>
   new Intl.NumberFormat("en-IN").format(Number(value || 0));
+
+/** Fetches a protected image URL with the session token and cleans up its blob URL. */
+export function useProtectedBlobUrl(path?: string | null, cacheBust?: string | null) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!path) {
+      setUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    api
+      .get(path, {
+        params: cacheBust ? { v: cacheBust } : undefined,
+        responseType: "blob",
+      })
+      .then((res) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(res.data as Blob);
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setUrl(null);
+      });
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path, cacheBust]);
+
+  return url;
+}
+
+export function StaffAvatar({
+  employeeId,
+  name,
+  hasPhoto,
+  photoVersion,
+  size = "md",
+}: {
+  employeeId?: string | null;
+  name: string;
+  hasPhoto?: boolean;
+  photoVersion?: string | null;
+  size?: "sm" | "md" | "lg";
+}) {
+  const src = useProtectedBlobUrl(
+    employeeId && hasPhoto ? `/staff/${employeeId}/profile-photo` : null,
+    photoVersion,
+  );
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .map((part) => part[0])
+      .slice(0, 2)
+      .join("")
+      .toUpperCase() || "ST";
+  const cls = [
+    "avatar",
+    size === "sm" ? "small" : "",
+    size === "lg" ? "avatar-lg" : "",
+    src ? "has-photo" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <span className={cls} aria-label={name}>
+      {src ? <img src={src} alt={name} className="staff-photo-thumb" /> : initials}
+    </span>
+  );
+}

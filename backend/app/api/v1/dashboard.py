@@ -151,34 +151,61 @@ async def investigator_performance(
     return [StaffPerformanceOut(**row) for row in rows]
 
 
+@router.get("/state-distribution", response_model=list[DistributionItem])
+async def state_distribution(
+    session: DbSession, user: DashboardUser, filters: FilterDep, limit: int = Query(10, ge=1, le=30)
+) -> list[DistributionItem]:
+    rows = await dashboard_service.state_distribution(
+        session, user=user, view_all=_scope(user), limit=limit, **filters.as_kwargs()
+    )
+    return [DistributionItem(**row) for row in rows]
+
+
 @router.get("/recent-cases", response_model=list[RecentCaseRow])
 async def recent_cases(
     session: DbSession,
     user: DashboardUser,
+    filters: FilterDep,
     limit: int = Query(10, ge=1, le=50),
 ) -> list[RecentCaseRow]:
     rows = await dashboard_service.recent_cases(
-        session, user=user, view_all=_scope(user), limit=limit
+        session, user=user, view_all=_scope(user), limit=limit, **filters.as_kwargs()
     )
     return [RecentCaseRow(**row) for row in rows]
 
 
 @router.get("/overdue-cases", response_model=list[RecentCaseRow])
 async def overdue_cases(
-    session: DbSession, user: DashboardUser, limit: int = Query(10, ge=1, le=50)
+    session: DbSession,
+    user: DashboardUser,
+    filters: FilterDep,
+    limit: int = Query(10, ge=1, le=50),
 ) -> list[RecentCaseRow]:
     rows = await dashboard_service.recent_cases(
-        session, user=user, view_all=_scope(user), limit=limit, only_overdue=True
+        session,
+        user=user,
+        view_all=_scope(user),
+        limit=limit,
+        only_overdue=True,
+        **filters.as_kwargs(),
     )
     return [RecentCaseRow(**row) for row in rows]
 
 
 @router.get("/pending-assignments", response_model=list[RecentCaseRow])
 async def pending_assignments(
-    session: DbSession, user: DashboardUser, limit: int = Query(10, ge=1, le=50)
+    session: DbSession,
+    user: DashboardUser,
+    filters: FilterDep,
+    limit: int = Query(10, ge=1, le=50),
 ) -> list[RecentCaseRow]:
     rows = await dashboard_service.recent_cases(
-        session, user=user, view_all=_scope(user), limit=limit, only_unassigned=True
+        session,
+        user=user,
+        view_all=_scope(user),
+        limit=limit,
+        only_unassigned=True,
+        **filters.as_kwargs(),
     )
     return [RecentCaseRow(**row) for row in rows]
 

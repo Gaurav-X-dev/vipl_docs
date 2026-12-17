@@ -11,7 +11,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, and_, func, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy import case as case_expr
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,7 +28,7 @@ from app.models.enums import (
     TatState,
 )
 from app.models.user import User
-from app.services import settings_service
+from app.services import auth_service, settings_service
 from app.services.case_workflow import status_label
 from app.utils.dates import (
     app_timezone,
@@ -76,7 +76,9 @@ def scope_filters(
     only ever aggregates the cases assigned to them.
     """
     if not view_all:
-        statement = statement.where(Case.assigned_to_id == user.id)
+        statement = statement.where(
+            or_(Case.assigned_to_id == user.id, Case.office_staff_id == user.id)
+        )
     if company_id:
         statement = statement.where(Case.company_id == company_id)
     if case_type_id:
@@ -206,6 +208,7 @@ async def summary(
 
 async def staff_status_counts(session: AsyncSession, online_timeout_minutes: int) -> dict[str, int]:
     """Active vs non-active investigators and back-office staff (Image 1)."""
+    await auth_service.sync_idle_inactivity(session, online_timeout_minutes, commit=True)
     threshold = utcnow() - timedelta(minutes=online_timeout_minutes)
     is_online = and_(User.last_activity_at.is_not(None), User.last_activity_at >= threshold)
     is_field = User.staff_category == StaffCategory.FIELD
@@ -329,6 +332,38 @@ async def category_distribution(
             "percent": _percent(int(row.value), total),
         }
         for row in rows
+    ]
+
+
+async def state_distribution(
+    session: AsyncSession,
+    *,
+    user: User,
+    view_all: bool,
+    limit: int = 10,
+    **filters: Any,
+) -> list[dict[str, Any]]:
+    statement = (
+        scope_filters(
+            select(Case.state, func.count().label("value")).where(Case.state.is_not(None)),
+            user=user,
+            view_all=view_all,
+            **filters,
+        )
+        .group_by(Case.state)
+        .order_by(func.count().desc())
+        .limit(limit)
+    )
+    rows = [(s, int(v)) for s, v in (await session.execute(statement)).all() if s and str(s).strip()]
+    total = sum(v for _, v in rows)
+    return [
+        {
+            "key": str(state).strip().upper(),
+            "label": str(state).strip(),
+            "value": count,
+            "percent": _percent(count, total),
+        }
+        for state, count in rows
     ]
 
 
@@ -521,17 +556,19 @@ async def recent_cases(
     limit: int = 10,
     only_overdue: bool = False,
     only_unassigned: bool = False,
+    **filters: Any,
 ) -> list[dict[str, Any]]:
     now = utcnow()
     warning_hours = await settings_service.get_int(session, "tat_breach_warning_hours", 24)
-    statement = (
+    statement = scope_filters(
         select(Case, Company.short_name, CaseType.name, User.full_name)
         .join(Company, Case.company_id == Company.id)
         .join(CaseType, Case.case_type_id == CaseType.id)
-        .outerjoin(User, Case.assigned_to_id == User.id)
+        .outerjoin(User, Case.assigned_to_id == User.id),
+        user=user,
+        view_all=view_all,
+        **filters,
     )
-    if not view_all:
-        statement = statement.where(Case.assigned_to_id == user.id)
     if only_overdue:
         statement = statement.where(
             Case.due_at.is_not(None),

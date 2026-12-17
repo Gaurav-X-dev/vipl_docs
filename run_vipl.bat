@@ -64,6 +64,7 @@ rem Turns the insurer specimen forms into {{ tag }} templates so DOCX/PDF
 rem generation works on a fresh install. Safe to re-run; originals untouched.
 "%PYTHON_EXE%" -m scripts.tag_templates >nul 2>nul
 if errorlevel 1 echo       Skipped - run "python -m scripts.tag_templates" from backend to see why.
+"%PYTHON_EXE%" -m scripts.retag_templates --confirm >nul 2>nul
 popd
 
 echo [5/6] Checking frontend dependencies...

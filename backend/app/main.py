@@ -26,7 +26,39 @@ logging.basicConfig(
     level=logging.DEBUG if settings.DEBUG else logging.INFO,
     format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
 )
+# Silence noisy per-cursor aiosqlite debug logs that slow bulk imports on Windows.
+logging.getLogger("aiosqlite").setLevel(logging.WARNING)
 logger = logging.getLogger("app")
+
+
+async def _ensure_runtime_columns(connection) -> None:
+    """Safely add nullable tracking columns to existing databases without Alembic."""
+    dialect = connection.dialect.name
+    columns_to_add = (
+        ("user_activity", "device_label", "VARCHAR(128)"),
+        ("user_activity", "location_label", "VARCHAR(200)"),
+        ("user_activity", "geo_latitude", "FLOAT"),
+        ("user_activity", "geo_longitude", "FLOAT"),
+    )
+    if dialect == "sqlite":
+        rows = (await connection.execute(text("PRAGMA table_info(user_activity)"))).fetchall()
+        existing = {row[1] for row in rows}
+        for table, col, sql_type in columns_to_add:
+            if existing and col not in existing:
+                await connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"))
+    else:
+        rows = (
+            await connection.execute(
+                text(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'user_activity'"
+                )
+            )
+        ).fetchall()
+        existing = {row[0] for row in rows}
+        for table, col, sql_type in columns_to_add:
+            if existing and col not in existing:
+                await connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"))
 
 
 @asynccontextmanager
@@ -39,8 +71,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.APP_TIMEZONE,
     )
     try:
-        async with engine.connect() as connection:
+        async with engine.begin() as connection:
             await connection.execute(text("SELECT 1"))
+            await _ensure_runtime_columns(connection)
         logger.info("database connection OK")
     except Exception as exc:  # noqa: BLE001 - the app must still start to report it
         logger.error("database unreachable at startup: %s", exc)

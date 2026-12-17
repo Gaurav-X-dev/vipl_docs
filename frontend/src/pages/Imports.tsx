@@ -39,10 +39,15 @@ import type {
   Page,
 } from "../types";
 
-/** The queue a sheet belongs to, or undefined on the combined screen. */
-export type ImportCategory = "INVESTIGATION" | "DEATH_CLAIM";
+/** The queue a sheet belongs to, or ALL to import both in one upload. */
+export type ImportCategory = "ALL" | "INVESTIGATION" | "DEATH_CLAIM";
 
 const CATEGORY_COPY: Record<ImportCategory, { title: string; subtitle: string }> = {
+  ALL: {
+    title: "Import daily cases",
+    subtitle:
+      "Upload any daily Excel or CSV sheet — Investigation and Death Claim cases are routed automatically.",
+  },
   INVESTIGATION: {
     title: "Import investigation cases",
     subtitle:
@@ -55,12 +60,38 @@ const CATEGORY_COPY: Record<ImportCategory, { title: string; subtitle: string }>
   },
 };
 
+const IMPORT_FIELD_LABELS: Record<string, string> = {
+  serial_no: "Sr. No.",
+  external_reference: "Agency",
+  company_code: "Co. Name",
+  case_type_code: "Case Type",
+  received_month: "Month",
+  received_at: "Date",
+  aging_days: "Aging",
+  krn_no: "KRN No.",
+  policy_number: "Policy Number",
+  application_number: "Application Number",
+  life_assured_name: "Life Assured Name",
+  city: "City",
+  state: "State",
+  assigned_to: "Assign To",
+  status: "Status",
+  import_remark: "Remark",
+  report_flag: "Report",
+  pin_code: "Pin Code",
+  report_date: "Report Date",
+  completion_date: "Completion Date",
+  report_prepared_by: "Report Prep By",
+  rc_name: "RC Name",
+  sum_assured: "Sum Assured",
+};
+
 export default function Imports({ category }: { category?: ImportCategory }) {
-  const [queue, setQueue] = useState<ImportCategory>(category ?? "INVESTIGATION");
+  const [queue, setQueue] = useState<ImportCategory>(category ?? "ALL");
 
   // Following a sidebar link to the other queue has to move the control too.
   useEffect(() => {
-    if (category) setQueue(category);
+    setQueue(category ?? "ALL");
   }, [category]);
   const { can } = useAuth();
   const client = useQueryClient();
@@ -94,7 +125,7 @@ export default function Imports({ category }: { category?: ImportCategory }) {
     mutationFn: async (file: File) => {
       const data = new FormData();
       data.append("file", file);
-      data.append("category", queue);
+      if (queue !== "ALL") data.append("category", queue);
       return api
         .post<ImportPreview>("/imports/upload", data)
         .then((r) => r.data);
@@ -170,13 +201,40 @@ export default function Imports({ category }: { category?: ImportCategory }) {
   return (
     <>
       <PageHeader
+        eyebrow="Excel & CSV intake"
         title={CATEGORY_COPY[queue].title}
         subtitle={CATEGORY_COPY[queue].subtitle}
       />
 
       {canImport && (
+        <div className="imports-steps">
+          <div className="imports-step-pill">
+            <FileSpreadsheet size={18} style={{ color: "var(--brand-600)", flexShrink: 0 }} />
+            <div>
+              <b>1. Upload Master Excel</b>
+              <small>Supports .xlsx, .xlsm and .csv sheets</small>
+            </div>
+          </div>
+          <div className="imports-step-pill">
+            <ShieldCheck size={18} style={{ color: "var(--ok)", flexShrink: 0 }} />
+            <div>
+              <b>2. Auto-Validate &amp; Route</b>
+              <small>Maps headers, checks duplicates &amp; splits queues</small>
+            </div>
+          </div>
+          <div className="imports-step-pill">
+            <UploadCloud size={18} style={{ color: "var(--warn)", flexShrink: 0 }} />
+            <div>
+              <b>3. Commit &amp; Prefill Forms</b>
+              <small>Attaches templates and bank data automatically</small>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {canImport && (
         <div className="queue-switch" role="tablist" aria-label="Which kind of sheet">
-          {(["INVESTIGATION", "DEATH_CLAIM"] as const).map((option) => (
+          {(["ALL", "INVESTIGATION", "DEATH_CLAIM"] as const).map((option) => (
             <button
               key={option}
               role="tab"
@@ -185,13 +243,21 @@ export default function Imports({ category }: { category?: ImportCategory }) {
               onClick={() => {
                 if (option === queue) return;
                 setQueue(option);
-                // A preview checked against one queue says nothing about the
-                // other, so it goes rather than sitting there looking valid.
                 setPreview(null);
               }}
             >
-              {option === "INVESTIGATION" ? <ShieldCheck /> : <HeartPulse />}
-              {option === "INVESTIGATION" ? "Investigation" : "Death Claim"}
+              {option === "ALL" ? (
+                <FileSpreadsheet />
+              ) : option === "INVESTIGATION" ? (
+                <ShieldCheck />
+              ) : (
+                <HeartPulse />
+              )}
+              {option === "ALL"
+                ? "All Cases (Auto)"
+                : option === "INVESTIGATION"
+                  ? "Investigation"
+                  : "Death Claim"}
             </button>
           ))}
         </div>
@@ -242,21 +308,82 @@ export default function Imports({ category }: { category?: ImportCategory }) {
             </span>
             <span className="success">
               <CheckCircle2 />
-              <b>{num(preview.summary.valid)}</b>Valid
+              <b>{num(preview.summary.valid)}</b>Ready to import
             </span>
             <span className="warn">
               <AlertTriangle />
-              <b>{num(preview.summary.warnings)}</b>Warnings
+              <b>{num(preview.summary.warnings)}</b>With notes
             </span>
             <span className="danger">
               <XCircle />
-              <b>{num(preview.summary.errors)}</b>Errors
+              <b>{num(preview.summary.errors)}</b>Skipped (Errors)
             </span>
             <span>
               <Copy />
               <b>{num(preview.summary.duplicates)}</b>Duplicates
             </span>
           </div>
+
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              padding: "12px 14px",
+              marginBottom: 14,
+              borderRadius: 10,
+              border: "1px solid var(--line)",
+              background: "var(--surface-2)",
+            }}
+          >
+            <div>
+              <Checkbox
+                checked={applyFileStatus}
+                onChange={setApplyFileStatus}
+                label="Apply Excel Status column (WIP / RIP / Done)"
+              />
+              <small style={{ display: "block", color: "var(--muted)", marginTop: 3 }}>
+                Off by default so Done rows stay editable; Status is still saved in notes.
+              </small>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {preview.summary.errors > 0 && (
+                <button
+                  className="secondary"
+                  onClick={() => downloadErrors(preview.batch)}
+                >
+                  <FileSpreadsheet /> Download error rows
+                </button>
+              )}
+              <button className="secondary" onClick={() => setPreview(null)}>
+                Cancel
+              </button>
+              <button
+                className="primary"
+                disabled={commit.isPending || preview.summary.valid === 0}
+                onClick={() => commit.mutate(preview.batch.id)}
+              >
+                {commit.isPending
+                  ? "Importing…"
+                  : `Import ${preview.summary.valid} ready case${preview.summary.valid === 1 ? "" : "s"}`}
+              </button>
+            </div>
+          </div>
+
+          {queue !== "ALL" && preview.summary.errors > 0 && (
+            <div className="banner warning" style={{ marginBottom: 14 }}>
+              <AlertTriangle />
+              <div>
+                <b>Mixed Investigation &amp; Death Claim rows?</b>
+                <span>
+                  This tab only accepts {queue === "DEATH_CLAIM" ? "Death Claim" : "Investigation"} rows. Switch to{" "}
+                  <b>All Cases (Auto)</b> above and re-upload to import both together in one click.
+                </span>
+              </div>
+            </div>
+          )}
 
           {preview.unmapped_headers.length > 0 && (
             <div className="banner warning">
@@ -275,26 +402,26 @@ export default function Imports({ category }: { category?: ImportCategory }) {
             <summary>Column mapping applied to this file</summary>
             <div className="table-scroll">
               <table>
-                <thead>
-                  <tr>
-                    <th>Spreadsheet column</th>
-                    <th>Internal field</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {Object.entries(preview.mapping).map(([header, field]) => (
-                    <tr key={header}>
-                      <td>{header}</td>
-                      <td>
-                        {field ? (
-                          <code>{field}</code>
-                        ) : (
-                          <span className="muted">not mapped</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
+                    <thead>
+                      <tr>
+                        <th>Spreadsheet column</th>
+                        <th>Mapped field</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {Object.entries(preview.mapping).map(([header, field]) => (
+                        <tr key={header}>
+                          <td>{header}</td>
+                          <td>
+                            {field ? (
+                              <span>{IMPORT_FIELD_LABELS[field] || field.replace(/_/g, " ")}</span>
+                            ) : (
+                              <span className="muted">not mapped</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
               </table>
             </div>
           </details>
@@ -320,24 +447,33 @@ export default function Imports({ category }: { category?: ImportCategory }) {
           ) : (
             <div className="table-scroll">
               <table>
-                <thead>
-                  <tr>
-                    <th>Row</th>
-                    <th>Status</th>
-                    <th>Company</th>
-                    <th>Case type</th>
-                    <th>Life assured</th>
-                    <th>Policy / KRN</th>
-                    <th>Validation</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => (
-                    <tr key={row.row_number}>
-                      <td>{row.row_number}</td>
-                      <td>
-                        <Status value={row.status} />
-                      </td>
+                    <thead>
+                      <tr>
+                        <th>Row</th>
+                        <th>Check</th>
+                        <th>Company</th>
+                        <th>Case type</th>
+                        <th>Life assured</th>
+                        <th>Policy / KRN</th>
+                        <th>Notes / Validation</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => (
+                        <tr key={row.row_number}>
+                          <td>{row.row_number}</td>
+                          <td>
+                            <Status
+                              value={row.status === "WARNING" ? "VALID" : row.status}
+                              label={
+                                row.status === "WARNING"
+                                  ? "Ready (Note)"
+                                  : row.status === "VALID"
+                                    ? "Ready"
+                                    : undefined
+                              }
+                            />
+                          </td>
                       <td>{String(row.parsed.company_code ?? "—")}</td>
                       <td>{String(row.parsed.case_type_code ?? "—")}</td>
                       <td>{String(row.parsed.life_assured_name ?? "—")}</td>
@@ -359,43 +495,6 @@ export default function Imports({ category }: { category?: ImportCategory }) {
               </table>
             </div>
           )}
-
-          <div className="import-options">
-            <Checkbox
-              checked={applyFileStatus}
-              onChange={setApplyFileStatus}
-              label="Use the Status column from the file"
-            />
-            <small>
-              Leave this off for the daily file. The client's Status column is
-              their own tracking note — applying it would create cases that
-              arrive already closed and cannot be worked. Every new case starts
-              as Imported and is kept as a note on the case.
-            </small>
-          </div>
-
-          <div className="actions end">
-            {preview.summary.errors > 0 && (
-              <button
-                className="secondary"
-                onClick={() => downloadErrors(preview.batch)}
-              >
-                <FileSpreadsheet /> Download rejected rows
-              </button>
-            )}
-            <button className="secondary" onClick={() => setPreview(null)}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              disabled={commit.isPending || preview.summary.valid === 0}
-              onClick={() => commit.mutate(preview.batch.id)}
-            >
-              {commit.isPending
-                ? "Creating cases…"
-                : `Confirm & create ${preview.summary.valid} case${preview.summary.valid === 1 ? "" : "s"}`}
-            </button>
-          </div>
         </Card>
       )}
 

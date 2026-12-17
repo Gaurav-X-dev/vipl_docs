@@ -40,7 +40,7 @@
 }
 
 .nav-tree {
-  padding-top: 14px;
+  padding-top: 2px;
 }
 .nav-branch {
   display: flex;
@@ -523,15 +523,25 @@
   border-color: #c2695f;
   background: #fff6f4;
 }
-.dynamic-form label.field-missing > span {
+.dynamic-form label.field-missing > span,
+.dynamic-form .form-field-block.field-missing > span {
   color: var(--alert);
   font-weight: 700;
 }
 .dynamic-form label.field-missing input,
 .dynamic-form label.field-missing select,
-.dynamic-form label.field-missing textarea {
+.dynamic-form label.field-missing textarea,
+.dynamic-form .form-field-block.field-missing input,
+.dynamic-form .form-field-block.field-missing select,
+.dynamic-form .form-field-block.field-missing textarea {
   border-color: #d08a82;
   background: #fffafa;
+}
+.dynamic-form .form-field-block.field-missing {
+  padding: 10px;
+  border-radius: 10px;
+  background: #fffafa;
+  border: 1px solid #f0c6c2;
 }
 .dynamic-form label.field-missing input:focus,
 .dynamic-form label.field-missing select:focus,

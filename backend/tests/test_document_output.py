@@ -52,6 +52,34 @@ SPECIMEN_VALUES = (
     "7827114949",
     "9415142969",
     "9621161085",
+    "Harshit Verma",
+    "Gandhariya Faiz",
+    "LA confessed",
+    "Iftikhar",
+    "Vikram Kumar",
+    "Prem Hospital",
+    "celphous",
+    "Amroha",
+    "Bikaner",
+    "Ganesh Chaudhary",
+    "Divyansh Medical Centre",
+    "Naman",
+    "Geeta Gupta",
+    "with Geo tagging",
+    "Location Tagging",
+    "not shared",
+    "Nexus Sourced case",
+    "Surendra Yadav",
+    "studying in class 10th",
+    "Tamar Ranchi",
+    "7770967775",
+    "Unique Hospital",
+    "present constable",
+    "Capri Loans",
+    "Indian Overseas Bank",
+    "servant/caretaker",
+    "policyholder was not present at home",
+    "Brother of the Life Assured",
 )
 
 #: Answers the specimen gave that would read as ours if they survived.
@@ -118,6 +146,29 @@ class TestNoSpecimenDataSurvives:
             if len(found) < 5:
                 thin.append(f"{path.name}: {len(found)} placeholder(s)")
         assert thin == [], thin
+
+    def test_no_template_carries_specimen_photos(self):
+        """Specimen client/house photos must not survive into tagged reports."""
+        from docx import Document
+
+        from app.documents.table_tagger import MIN_SPECIMEN_PHOTO_EMU
+
+        templates = tagged_templates()
+        if not templates:
+            pytest.skip("no tagged templates on this machine")
+
+        offenders: list[str] = []
+        for path in templates:
+            doc = Document(str(path))
+            for node in doc.element.body.xpath(".//*[local-name()='drawing' or local-name()='pict']"):
+                if not node.xpath(".//*[local-name()='blip' or local-name()='imagedata']"):
+                    continue
+                extents = node.xpath(".//*[local-name()='extent']")
+                cx = max((int(el.get("cx", 0) or 0) for el in extents), default=0)
+                cy = max((int(el.get("cy", 0) or 0) for el in extents), default=0)
+                if max(cx, cy) >= MIN_SPECIMEN_PHOTO_EMU:
+                    offenders.append(f"{path.name}: {cx}x{cy}")
+        assert offenders == [], offenders
 
 
 class TestLabelMatching:

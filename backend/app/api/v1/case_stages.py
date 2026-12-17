@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import DbSession, can_view_all_cases, require_permissions
-from app.core.errors import AppError
+from app.core.errors import AppError, PermissionDeniedError
 from app.models.case import Case
 from app.models.enums import AssignmentStage, CaseOutcome, ClockState
 from app.models.user import User
@@ -41,6 +41,10 @@ router = APIRouter(prefix="/cases", tags=["Case workflow"])
 
 ViewUser = Annotated[User, Depends(require_permissions("case.view"))]
 OfficeAssignUser = Annotated[User, Depends(require_permissions("case.assign_office"))]
+OfficeClaimOrAssignUser = Annotated[
+    User,
+    Depends(require_permissions("case.assign_office", "case.process_office", mode="any")),
+]
 EditUser = Annotated[User, Depends(require_permissions("case.edit"))]
 
 
@@ -188,8 +192,16 @@ async def assign_office(
     payload: OfficeAssignIn,
     request: Request,
     session: DbSession,
-    user: OfficeAssignUser,
+    user: OfficeClaimOrAssignUser,
 ) -> Message:
+    if (
+        not user.is_super_admin
+        and "case.assign_office" not in user.permission_codes
+        and payload.office_staff_id != user.id
+    ):
+        raise PermissionDeniedError(
+            "You can only claim a case for your own office desk. Contact a manager to assign another staff member."
+        )
     case = await _load_case(session, case_id, user)
     await case_stage_service.assign_office_staff(
         session,

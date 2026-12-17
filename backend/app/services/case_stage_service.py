@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core.errors import ConflictError, PermissionDeniedError, ValidationError
 from app.models.case import Case, CaseAssignment, CaseStatusHistory
@@ -37,6 +38,7 @@ from app.models.enums import (
     NotificationType,
     VisitStatus,
 )
+from app.models.rbac import Role
 from app.models.user import User
 from app.services import activity_service, audit_service, notification_service
 from app.services.case_service import _case_link, close_stage_assignments
@@ -155,12 +157,19 @@ async def submit_to_office(
 
 
 async def _notify_office_queue(session: AsyncSession, case: Case) -> None:
-    """Tell whoever can assign office work that something is waiting."""
+    """Tell managers and office staff that a submitted case is ready."""
     result = await session.execute(
-        select(User).where(User.is_active.is_(True), User.login_enabled.is_(True))
+        select(User)
+        .options(selectinload(User.roles).selectinload(Role.permissions))
+        .where(User.is_active.is_(True), User.login_enabled.is_(True))
     )
-    for account in result.scalars().all():
-        if account.is_super_admin or "case.assign_office" in account.permission_codes:
+    for account in result.unique().scalars().all():
+        perms = account.permission_codes
+        if (
+            account.is_super_admin
+            or "case.assign_office" in perms
+            or "case.process_office" in perms
+        ):
             await notification_service.notify(
                 session,
                 user_id=account.id,
@@ -502,6 +511,21 @@ async def reopen_case(
     case.completed_at = None
     case.completion_date = None
     case.verified_at = None
+    if target in {CaseStatus.ASSIGNED, CaseStatus.UNASSIGNED}:
+        case.field_submitted_at = None
+        if case.visit_status == VisitStatus.SUBMITTED_TO_OFFICE:
+            case.visit_status = VisitStatus.FORM_COMPLETED
+
+    from app.models.enums import CaseFormStatus
+    from app.services import form_service
+
+    case_form = await form_service.get_case_form(session, case, create_if_missing=False)
+    if case_form is not None and case_form.status in {
+        CaseFormStatus.APPROVED,
+        CaseFormStatus.SUBMITTED,
+    }:
+        case_form.status = CaseFormStatus.IN_PROGRESS
+        case_form.correction_remark = None
 
     session.add(
         CaseStatusHistory(

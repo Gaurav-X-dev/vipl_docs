@@ -481,6 +481,51 @@ def _standard_death_claim_sections() -> list[S]:
                     OTHER_POLICY_COLUMNS,
                     doc="other_policies",
                 ),
+                NARRATIVE("la_profile_summary", "LA Profile"),
+                NARRATIVE(
+                    "health_insurance_claim_details",
+                    "Health Insurance policy / claim details",
+                ),
+                NARRATIVE(
+                    "govt_scheme_claim_details",
+                    "Claim details under Govt Sponsored scheme (Aayushman / Aarogayashree etc.)",
+                ),
+                F(
+                    "doc_id_add_dc_income",
+                    "ID / Add / DC / Income",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_aadhar_pan",
+                    "Aadhar card & Pan Card of insured and nominee",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_bank_passbook",
+                    "Bank Pass book",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_written_statement",
+                    "Written statement",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_anti_bribery_nominee",
+                    "Anti-Bribery Declaration from Nominee",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
+                F(
+                    "doc_kyc_dc_statements",
+                    "KYC's, Death Certificate & Statements",
+                    type=FieldType.SELECT,
+                    options=EVIDENCE_STATUS,
+                ),
             ],
         ),
         S(
@@ -580,6 +625,73 @@ for _key, _label in _ICICI_PART1_ROWS:
             ),
         ]
     )
+
+def _icici_chk_row(key: str, label: str) -> list[F]:
+    full = f"chk_{key}"
+    return [
+        F(full, label, type=FieldType.SELECT, options=YES_NO_NA, col_span=4),
+        F(f"{full}_from", f"{label} — collected from", col_span=4),
+        F(f"{full}_reason", f"{label} — reason if not collected", col_span=4),
+    ]
+
+
+_ICICI_CHECKLIST_ITEMS: tuple[tuple[str, str], ...] = (
+    ("la_photo", "Life assured photograph (Yes/No)"),
+    ("la_kyc", "KYC of Life assured (Yes/No)"),
+    ("la_kyc_type", "Specify KYC document collected (If Signed KYC of Life Assured is Yes)"),
+    ("la_bank_stmt", "Bank statement or passbook of Life assured (Yes/No)"),
+    ("office_photo", "Photograph of office (Yes/No)"),
+    ("employer_cert", "Duly filled employer certificate to be collected (Yes/No)"),
+    ("salary_slip", "Salary slip (Yes/No)"),
+    ("salaried_itr", "ITR (Yes/No) [Salaried]"),
+    ("salaried_computation", "Computation of income (Yes/No) [Salaried]"),
+    ("salaried_leaves", "Leave records with reason for availing sick leaves (Yes/No)"),
+    (
+        "salaried_sick_docs",
+        "Collect medical documents submitted for sick leaves / Health Card no / TPA (Yes/No)",
+    ),
+    ("salaried_other", "Any other document (please specify) [Salaried]"),
+    ("shop_photo", "Photograph of shop/business (Yes/No)"),
+    ("business_deed", "Registration deed or any other business documents (Please specify)"),
+    ("business_itr", "ITR (Yes/No) [Self-employed]"),
+    ("business_computation", "Computation of income (Yes/No) [Self-employed]"),
+    ("business_other", "Any other document (please specify) [Self-employed]"),
+    ("farming_mandi", "Mandi receipts or land records (Yes/No)"),
+    ("farming_itr", "ITR (Yes/No) [Farming]"),
+    ("farming_computation", "Computation of income (Yes/No) [Farming]"),
+    ("farming_other", "Any other document (please specify) [Farming]"),
+    ("claimant_kyc", "Signed KYC of Claimant (Yes/No)"),
+    ("claimant_kyc_type", "Specify KYC document (If Signed KYC of claimant is Yes)"),
+    ("claimant_rel_proof", "Relationship proof of claimant with Life assured (Yes/No)"),
+    ("claimant_stmt", "Signed claimant statement with date (Yes/No)"),
+    ("claimant_stmt_trans", "Translated copy of claimant statement (Yes/No)"),
+    ("anti_bribery", "Anti bribery letter (Yes/No)"),
+    (
+        "family_stmt_trans",
+        "Translated copy of any other relevant family member or neighbor's statement (Yes/No)",
+    ),
+    ("claimant_bank_stmt", "Claimant's bank statement or passbook (Yes/No)"),
+    ("mcod", "Medical cause of death (Yes/No)"),
+    ("signed_medical_doc", "Signed medical document (Yes/No)"),
+    (
+        "other_signed_stmt",
+        "Signed statement with date collected by any other person (Yes/No) — For",
+    ),
+)
+
+_ICICI_CHECKLIST_FIELDS: list[F] = [
+    item
+    for _ck, _cl in _ICICI_CHECKLIST_ITEMS
+    for item in _icici_chk_row(_ck, _cl)
+] + [
+    TABLE(
+        "documents_collected",
+        "Additional documents and photographs",
+        DOCUMENT_COLUMNS,
+        doc="documents_collected",
+    )
+]
+
 
 ICICI_DEATH_CLAIM = T(
     code="ICICI_DEATH_CLAIM",
@@ -790,19 +902,19 @@ ICICI_DEATH_CLAIM = T(
                 ),
                 NARRATIVE(
                     "cremation_findings",
-                    "Cremation documents verified / cremation related findings",
+                    "Cremation documents to be verified / cremation related findings",
                 ),
                 F(
                     "local_authority_person",
-                    "Anganwadi / ANM / Ward member / Sarpanch / Gram Sachiv / BLO / BDO — "
+                    "Anganwadi / ANM / Ward member / Sarpanch / Gram Sachiv / BLO / BDO Check — "
                     "details of the authority",
                     col_span=12,
                 ),
                 NARRATIVE("local_authority_remarks", "Local authority remarks"),
                 NARRATIVE(
                     "last_treating_hospital",
-                    "Last treating hospital where death occurred, with MCOD / "
-                    "death summary (for natural death)",
+                    "Last treating Hospital where death occurred along with MCOD / "
+                    "death summary (For natural death)",
                 ),
             ],
         ),
@@ -850,12 +962,7 @@ ICICI_DEATH_CLAIM = T(
             "checklist",
             "Checklist — important documents and photographs",
             [
-                TABLE(
-                    "documents_collected",
-                    "Documents and photographs",
-                    DOCUMENT_COLUMNS,
-                    doc="documents_collected",
-                )
+                *_ICICI_CHECKLIST_FIELDS,
             ],
         ),
         S(
@@ -1074,7 +1181,11 @@ ICICI_FTI = T(
                 ),
                 NARRATIVE(
                     "cremation_findings",
-                    "Cremation / burial ground documents verified and related findings",
+                    "Cremation/burial ground documents to be verified / cremation related findings",
+                ),
+                NARRATIVE(
+                    "last_treating_hospital",
+                    "Last treating Hospital where death occurred along with MCOD/death summary (For natural death)",
                 ),
                 F("met_person", "Met person and contact details", doc="person_met"),
                 F(
@@ -1132,9 +1243,34 @@ ICICI_FTI = T(
                     options=YES_NO_NA,
                 ),
                 NARRATIVE("overall_remarks", "Remark", doc="overall_remarks"),
+                NARRATIVE("adversity_found", "Describe the adversity found"),
+                NARRATIVE("adversity_found_evidence", "Describe the adversity found — evidence details"),
             ],
         ),
-        _key_sensing_section(),
+        S(
+            "key_sensing",
+            "Key sensing of the case",
+            [
+                item
+                for _fk, _fl in (
+                    ("medical_non_disclosure", "Medical non-disclosure"),
+                    ("death_before_issuance", "Death before issuance / DBRCD"),
+                    ("impersonation", "Impersonation"),
+                    ("la_alive", "Life assured alive"),
+                    ("non_existent_life", "Non-existent life"),
+                    ("forged_documents", "Forged / tampering of Documents"),
+                    ("third_party_involvement", "Third party involvement"),
+                    ("industry_shopping", "Industry shopping"),
+                    ("no_adversity_observed", "No adversity observed"),
+                )
+                for item in (
+                    F(_fk, _fl, type=FieldType.SELECT, options=KEY_SENSING, col_span=3, doc=_fk),
+                    F(f"{_fk}_nominee", f"{_fl} — nominee or family member", col_span=3),
+                    F(f"{_fk}_vicinity", f"{_fl} — vicinity", col_span=3),
+                    F(f"{_fk}_evidence", f"{_fl} — evidence: verbal or document", col_span=3),
+                )
+            ],
+        ),
         outcome_section(),
     ],
 )
@@ -1243,7 +1379,10 @@ SUD_DEATH_CLAIM = T(
             "background",
             "Background of the LA",
             [
-                NARRATIVE("background_checks", "Exposure to political or criminal connections"),
+                NARRATIVE(
+                    "background_checks",
+                    "BACKGROUND of LA (exposed to Political / Criminal Connections)",
+                ),
             ],
         ),
         S(
@@ -1258,17 +1397,16 @@ SUD_DEATH_CLAIM = T(
                 TABLE("neighbours", "Neighbours", NEIGHBOUR_COLUMNS, doc="neighbours"),
                 NARRATIVE(
                     "income_details_family",
-                    "Income details of the family and sources (confirmed from whom)",
+                    "Income details of family & Sources (confirmed from Whom)",
                 ),
-                NARRATIVE("health_history", "Health history of the LA (confirmed from whom)"),
+                NARRATIVE("health_history", "Health history of LA (confirmed from Whom)"),
                 NARRATIVE(
                     "assets_of_la",
-                    "Assets of the LA — land / house / vehicle / shop / other "
-                    "(confirmed from whom)",
+                    "Asset's of LA (Land/House/Vehicle/Shop/Other)- (confirmed from Whom)",
                 ),
                 NARRATIVE(
                     "local_authority_verification",
-                    "Local authority verification (police / panchayat)",
+                    "Local Authority Verification - (Police/Panchayat)",
                 ),
             ],
         ),
@@ -1278,7 +1416,7 @@ SUD_DEATH_CLAIM = T(
             [
                 NARRATIVE(
                     "documents_verified",
-                    "Name of documents with the authority from whom each was verified",
+                    "VERIFICATION of documents [Name of documents with name of the authority from whom each was verified]",
                 ),
                 F("dc_verification_link", "Death certificate verification link", col_span=12),
                 F(
@@ -1296,9 +1434,17 @@ SUD_DEATH_CLAIM = T(
             "observations",
             "Observation and finding of the investigator",
             [
-                NARRATIVE("vicinity_remarks", "Vicinity Check", doc="vicinity_remarks"),
+                NARRATIVE(
+                    "vicinity_remarks",
+                    "observation and finding of investigator",
+                    doc="vicinity_remarks",
+                ),
                 NARRATIVE("overall_remarks", "Additional Remarks", doc="overall_remarks"),
-                NARRATIVE("conclusion", "Conclusion", doc="conclusion"),
+                NARRATIVE(
+                    "conclusion",
+                    "CONCLUSION & Reason (Positive /negative)",
+                    doc="conclusion",
+                ),
             ],
         ),
         S(
@@ -1448,24 +1594,22 @@ LANDLORD_VERIFICATION = T(
                 NARRATIVE("other_occupants", "Other occupants of the building"),
                 NARRATIVE(
                     "adjacent_establishments",
-                    "Any restaurant, temple, wine shop, garbage bin etc. adjacent "
-                    "to the building or complex (specific details)",
+                    "Any restaurant , temple , wine shop , garbage bin etc. adjacent to the building or complex?",
                 ),
                 F(
                     "distance_railway_bus",
-                    "Distance in km from the nearest railway station and bus stop",
+                    "Distance KM from nearest Rly. Stn & Bus stop.",
                     col_span=12,
                 ),
                 F(
                     "transport_availability",
-                    "Frequent transport availability — taxi / auto from railway station "
-                    "or bus stand",
+                    "Frequent transport availability Taxi / auto from Rly std. / Bus stand",
                     type=FieldType.SELECT,
                     options=YES_NO,
                 ),
                 F(
                     "night_transport",
-                    "Public transport system availability at night (after 8 PM)",
+                    "Public transport system availability in the night (after 8PM)",
                     type=FieldType.SELECT,
                     options=YES_NO,
                 ),
@@ -1478,7 +1622,7 @@ LANDLORD_VERIFICATION = T(
                 F("total_floors", "Total floors in the building"),
                 F(
                     "staircase_width",
-                    "Does the building have a staircase of 4 feet or more?",
+                    "Does the building have staircase of 4 feet or more",
                     type=FieldType.SELECT,
                     options=YES_NO,
                 ),
@@ -1490,35 +1634,33 @@ LANDLORD_VERIFICATION = T(
                 ),
                 F(
                     "fire_prone_adjacency",
-                    "Is the building adjacent to fire-prone establishments "
-                    "(manufacturing, petrol pump, fabricators, transformer)?",
+                    "Is building adjacent to fire prone establishments like Manufacturing, Petrol Pump, Fabricators, transformer, etc.",
                     type=FieldType.SELECT,
                     options=YES_NO,
                     col_span=12,
                 ),
                 F(
                     "fire_station_distance",
-                    "Is the building within 5 km of a fire station?",
+                    "Is building within the 5 Km distance from Fire Station (quick reach for fire engines)?",
                     type=FieldType.SELECT,
                     options=YES_NO,
                 ),
                 F(
                     "congested_area",
-                    "Is the building in a congested area such as a bazaar or old city?",
+                    "Is building situated in congested area like bazars or old city (easy maneuverability of fire engines)?",
                     type=FieldType.SELECT,
                     options=YES_NO,
                 ),
                 F(
                     "flood_riot_history",
-                    "Historical profile of the location — prone to flooding, tsunami or riots?",
+                    "Historical profile of the location prone to flooding or Tsunami or Proximity to riots prone area",
                     type=FieldType.SELECT,
                     options=YES_NO,
                     col_span=12,
                 ),
                 NARRATIVE(
                     "firefighting_mechanism",
-                    "For premises above 4 floors — in-built firefighting mechanism "
-                    "such as a fire hose with a separate water tank",
+                    "For premise having more than 4 floors, Does building have inbuilt firefighting mechanism like Fire hose with availability of separate water tank",
                 ),
             ],
         ),
@@ -1528,14 +1670,14 @@ LANDLORD_VERIFICATION = T(
             [
                 F(
                     "legal_proceedings_building",
-                    "Any known legal proceedings with respect to the building",
+                    "Any known legal proceedings wrt the building",
                     type=FieldType.SELECT,
                     options=YES_NO,
                     col_span=12,
                 ),
                 F(
                     "legal_proceedings_landlord",
-                    "Any known legal proceedings with respect to the landlord",
+                    "Any known legal proceedings wrt the Landlord",
                     type=FieldType.SELECT,
                     options=YES_NO,
                     col_span=12,

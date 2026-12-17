@@ -1,4 +1,5 @@
 import axios, { AxiosError } from "axios";
+import { getStoredGeo } from "./geo";
 
 const TOKEN_KEY = "vipl_access_token";
 const REFRESH_KEY = "vipl_refresh_token";
@@ -9,6 +10,11 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem(TOKEN_KEY);
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  const geo = getStoredGeo();
+  if (geo) {
+    config.headers["X-Geo-Latitude"] = String(geo.lat);
+    config.headers["X-Geo-Longitude"] = String(geo.lon);
+  }
   return config;
 });
 api.interceptors.response.use(
@@ -48,17 +54,35 @@ export function clearSession() {
   localStorage.removeItem(REFRESH_KEY);
 }
 export const hasToken = () => Boolean(localStorage.getItem(TOKEN_KEY));
-export function errorMessage(error: unknown) {
+export function errorMessage(error: unknown): string {
   const e = error as AxiosError<{
-    error?: { message?: string };
-    detail?: string;
+    error?: {
+      message?: string;
+      details?: Array<{ field?: string; message?: string }> | Record<string, unknown>;
+    };
+    detail?: string | Array<{ loc?: unknown[]; msg?: string }>;
   }>;
-  return (
-    e.response?.data?.error?.message ||
-    e.response?.data?.detail ||
-    e.message ||
-    "Something went wrong."
-  );
+  const errObj = e.response?.data?.error;
+  if (errObj?.details && Array.isArray(errObj.details) && errObj.details.length > 0) {
+    const first = errObj.details[0];
+    if (first?.field && first?.message) {
+      return `${first.field.replaceAll("_", " ")}: ${first.message}`;
+    }
+    if (first?.message) return first.message;
+  }
+  if (errObj?.message && typeof errObj.message === "string") {
+    return errObj.message;
+  }
+  const detail = e.response?.data?.detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0];
+    const col = Array.isArray(first?.loc) ? String(first.loc[first.loc.length - 1] ?? "") : "";
+    return col && first?.msg ? `${col.replaceAll("_", " ")}: ${first.msg}` : String(first?.msg || "Validation failed.");
+  }
+  if (typeof detail === "string" && detail) {
+    return detail;
+  }
+  return e.message || "Something went wrong.";
 }
 /**
  * Fetch a file through the authenticated client and hand it to the browser.

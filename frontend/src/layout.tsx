@@ -10,31 +10,37 @@ import {
 import {
   Activity,
   Bell,
-  Building2,
   ChevronRight,
   ClipboardList,
-  Clock,
   FileInput,
-  FileText,
   Gauge,
   HeartPulse,
   Inbox,
-  LogIn,
   LogOut,
   Menu,
+  Plus,
+  Search,
   Settings,
   ShieldCheck,
+  UploadCloud,
   Users,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
-import { api, errorMessage } from "./api";
+import { api } from "./api";
 import { playNotificationChime, setSoundEnabled, soundEnabled } from "./notify";
 import { useAuth } from "./auth";
-import { fmtDateTime } from "./components";
-import { useToast } from "./ui";
-import type { ClockStatus, NavCategory, Notification, Sidebar } from "./types";
+import { Online, StaffAvatar, Status, fmtDateTime, num } from "./components";
+import { useDebounced } from "./ui";
+import type {
+  CaseItem,
+  NavCategory,
+  Notification,
+  Page,
+  Sidebar,
+  Staff,
+} from "./types";
 
 type NavItem = {
   label: string;
@@ -50,46 +56,16 @@ type NavItem = {
  */
 const STATIC_GROUPS: { label: string; items: NavItem[] }[] = [
   {
-    label: "People",
+    label: "Organization",
     items: [
-      { label: "Staff", to: "/staff", icon: Users, permission: "staff.view" },
+      { label: "Staff & HR", to: "/staff", icon: Users, permission: "staff.view" },
       {
-        label: "Attendance",
-        to: "/attendance",
-        icon: Clock,
-        permission: "attendance.self",
-      },
-      {
-        label: "Activity Log",
+        label: "Activity & Audit",
         to: "/activity",
         icon: Activity,
         permission: "activity.view_self",
       },
-      { label: "HR Records", to: "/hr", icon: Users, permission: "hr.view" },
-    ],
-  },
-  {
-    label: "Management",
-    items: [
-      {
-        label: "Companies",
-        to: "/companies",
-        icon: Building2,
-        permission: "company.view",
-      },
-      {
-        label: "Templates",
-        to: "/templates",
-        icon: FileText,
-        permission: "template.view",
-      },
       { label: "Reports", to: "/reports", icon: Gauge, permission: "reports.view" },
-      {
-        label: "Audit Logs",
-        to: "/audit",
-        icon: ShieldCheck,
-        permission: "audit.view",
-      },
       {
         label: "Administration",
         to: "/admin",
@@ -104,6 +80,52 @@ const CATEGORY_ICONS: Record<string, typeof Gauge> = {
   "shield-check": ShieldCheck,
   "heart-pulse": HeartPulse,
 };
+
+function resolveBreadcrumb(
+  pathname: string,
+  search: string,
+  categories: NavCategory[],
+): { group: string; title: string } {
+  const sp = new URLSearchParams(search);
+  const companyId = sp.get("company_id") || "";
+  const bucket = sp.get("bucket") || "";
+
+  if (pathname === "/") return { group: "Workspace", title: "Dashboard" };
+  if (pathname.startsWith("/my-cases")) return { group: "Workspace", title: "My Cases" };
+  if (pathname.startsWith("/imports")) return { group: "Workspace", title: "Import Cases" };
+  if (pathname === "/staff") return { group: "Organization", title: "Staff & HR" };
+  if (pathname.startsWith("/staff/")) return { group: "Organization", title: "Staff Profile" };
+  if (pathname.startsWith("/activity")) return { group: "Organization", title: "Activity & Audit" };
+  if (pathname.startsWith("/hr")) return { group: "Organization", title: "HR Records" };
+  if (pathname.startsWith("/reports")) return { group: "Organization", title: "Reports & Analytics" };
+  if (pathname.startsWith("/audit")) return { group: "Organization", title: "Activity & Audit" };
+  if (pathname.startsWith("/admin")) return { group: "Organization", title: "Administration" };
+
+  if (pathname === "/investigation" || pathname === "/death-claim") {
+    const targetCat = pathname === "/death-claim" ? "DEATH_CLAIM" : "INVESTIGATION";
+    const branch = categories.find((c) => c.category === targetCat);
+    const group = branch?.label || (targetCat === "DEATH_CLAIM" ? "Death Claim" : "Investigation");
+    const co = companyId
+      ? branch?.companies.find((c) => c.id === companyId)?.short_name
+      : "";
+    const bLabel = bucket && bucket !== "all"
+      ? branch?.buckets.find((b) => b.key === bucket)?.label
+      : "";
+    if (co && bLabel) return { group, title: `${co} · ${bLabel}` };
+    if (co) return { group, title: co };
+    if (bLabel) return { group, title: bLabel };
+    return { group, title: "All Cases" };
+  }
+
+  if (pathname.startsWith("/cases/") || pathname.startsWith("/investigations/") || pathname.startsWith("/death-claims/")) {
+    return { group: "Cases", title: "Case Dossier" };
+  }
+  if (pathname.startsWith("/cases")) {
+    const q = sp.get("search");
+    return q ? { group: "Cases", title: `Search: ${q}` } : { group: "Workspace", title: "All Cases" };
+  }
+  return { group: "VIPL", title: "Workspace" };
+}
 
 export function AppLayout() {
   const { user, logout, can } = useAuth();
@@ -137,6 +159,7 @@ export function AppLayout() {
       (item) =>
         !item.permission ||
         can(item.permission) ||
+        (item.to === "/activity" && (can("activity.view_all") || can("audit.view"))) ||
         (item.to === "/admin" && (can("roles.manage") || can("settings.manage"))),
     ),
   })).filter((group) => group.items.length > 0);
@@ -148,11 +171,13 @@ export function AppLayout() {
     <div className="shell">
       <aside className={open ? "sidebar open" : "sidebar"}>
         <div className="brand">
-          <div className="brand-mark">V</div>
-          <div>
-            <b>VIPL</b>
-            <span>Case Management</span>
-          </div>
+          <Link to="/" className="brand-logo-wrap" aria-label="VIPL Home">
+            <img
+              src="/vipl-logo-sidebar.png"
+              alt="VIPL — Investigating the Best"
+              className="brand-logo"
+            />
+          </Link>
           <button
             className="mobile-close"
             onClick={() => setOpen(false)}
@@ -239,51 +264,91 @@ export function AppLayout() {
           <button className="menu" onClick={() => setOpen(true)} aria-label="Open menu">
             <Menu />
           </button>
-          <div className="live-time">
-            <b>
-              {now.toLocaleTimeString("en-IN", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </b>
-            <span>
-              {now.toLocaleDateString("en-IN", {
-                weekday: "long",
-                day: "2-digit",
-                month: "short",
-                year: "numeric",
-              })}
-            </span>
+
+          <TopbarContext
+            now={now}
+            crumb={resolveBreadcrumb(
+              location.pathname,
+              location.search,
+              nav.data?.categories ?? [],
+            )}
+          />
+
+          <GlobalSearchBar categories={nav.data?.categories ?? []} />
+
+          <div className="topbar-right">
+            {can("case.view") && (
+              <Link
+                to="/my-cases"
+                className="top-pill desk"
+                title={
+                  desk?.correction_required
+                    ? `${myOpen} open on your desk (${desk.correction_required} needing correction)`
+                    : `${myOpen} cases open on your desk`
+                }
+              >
+                <Inbox size={14} />
+                <span>My Desk</span>
+                <b>{num(myOpen)}</b>
+                {(desk?.correction_required ?? 0) > 0 && (
+                  <em className="top-pill-warn">{desk!.correction_required}</em>
+                )}
+              </Link>
+            )}
+
+            {can("import.create") && (
+              <Link to="/imports" className="top-pill amber top-hide-md" title="Import daily Excel sheet">
+                <UploadCloud size={14} />
+                <span>Import</span>
+              </Link>
+            )}
+
+            {can("case.create") && (
+              <Link to="/cases?new=1" className="top-pill brand top-hide-sm" title="Create new case">
+                <Plus size={14} />
+                <span>New case</span>
+              </Link>
+            )}
+
+            <NotificationBell />
+
+            <button
+              type="button"
+              className="user-menu"
+              title={user?.employee_id ? "Open my profile" : undefined}
+              onClick={() => {
+                if (user?.employee_id) navigate(`/staff/${user.employee_id}`);
+              }}
+            >
+              <span className="top-avatar-wrap">
+                <StaffAvatar
+                  employeeId={user?.employee_id}
+                  name={user?.full_name || "User"}
+                  hasPhoto={user?.has_profile_photo}
+                  photoVersion={user?.profile_photo_name}
+                />
+                <i className="top-avatar-dot" aria-hidden="true" />
+              </span>
+              <span>
+                <b>{user?.full_name}</b>
+                <small>
+                  {user?.is_super_admin ? "Super Admin" : user?.roles?.[0]?.name || "No role"}
+                </small>
+              </span>
+            </button>
+
+            <button
+              className="icon-button"
+              title="Sign out"
+              aria-label="Sign out"
+              onClick={async () => {
+                await logout();
+                navigate("/login");
+              }}
+            >
+              <LogOut />
+            </button>
           </div>
-          <div className="top-spacer" />
-          <ClockWidget />
-          <NotificationBell />
-          <button className="user-menu">
-            <span className="avatar">
-              {user?.full_name
-                ?.split(" ")
-                .map((x) => x[0])
-                .slice(0, 2)
-                .join("")}
-            </span>
-            <span>
-              <b>{user?.full_name}</b>
-              <small>
-                {user?.is_super_admin ? "Super Admin" : user?.roles?.[0]?.name || "No role"}
-              </small>
-            </span>
-          </button>
-          <button
-            className="icon-button"
-            title="Sign out"
-            aria-label="Sign out"
-            onClick={async () => {
-              await logout();
-              navigate("/login");
-            }}
-          >
-            <LogOut />
-          </button>
         </header>
         <main>
           <Outlet />
@@ -396,84 +461,496 @@ function CategoryBranch({ category }: { category: NavCategory }) {
   );
 }
 
-/**
- * Clock in / clock out.
- *
- * Kept visually separate from the green online dot elsewhere in the app,
- * because they are different facts: online means the browser is active,
- * clocked in means the person is on shift.
- */
-function ClockWidget() {
-  const { can } = useAuth();
-  const client = useQueryClient();
-  const toast = useToast();
-  const [tick, setTick] = useState(0);
-
-  const status = useQuery({
-    queryKey: ["attendance", "me"],
-    queryFn: () => api.get<ClockStatus>("/attendance/me").then((r) => r.data),
-    enabled: can("attendance.self"),
-    refetchInterval: 120000,
-  });
-
-  // Local ticker so the running duration counts up without polling the API.
-  useEffect(() => {
-    if (status.data?.state !== "CLOCKED_IN") return;
-    const id = setInterval(() => setTick((t) => t + 1), 30000);
-    return () => clearInterval(id);
-  }, [status.data?.state]);
-
-  const act = useMutation({
-    mutationFn: (action: "clock-in" | "clock-out") =>
-      api.post<ClockStatus>(`/attendance/${action}`, {}).then((r) => r.data),
-    onSuccess: (data, action) => {
-      client.setQueryData(["attendance", "me"], data);
-      client.invalidateQueries({ queryKey: ["attendance"] });
-      toast.success(
-        action === "clock-in"
-          ? "Clocked in. Have a good shift."
-          : `Clocked out. Total today: ${data.worked_display}.`,
-      );
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
-
-  if (!can("attendance.self") || !status.data) return null;
-
-  const live = status.data.state === "CLOCKED_IN";
-  const running = live
-    ? liveDuration(status.data.clock_in_at, status.data.worked_minutes_today, tick)
-    : status.data.worked_display;
-
+function TopbarContext({
+  now,
+  crumb,
+}: {
+  now: Date;
+  crumb: { group: string; title: string };
+}) {
   return (
-    <div className={live ? "clock-widget live" : "clock-widget"}>
-      <div className="clock-read">
-        <b>{running}</b>
-        <small>{live ? "On shift" : "Clocked out"}</small>
+    <div className="topbar-context">
+      <div className="topbar-crumb" title={`${crumb.group} › ${crumb.title}`}>
+        <span>{crumb.group}</span>
+        <ChevronRight size={13} />
+        <b>{crumb.title}</b>
       </div>
-      <button
-        className={live ? "clock-button out" : "clock-button in"}
-        disabled={act.isPending}
-        onClick={() => act.mutate(live ? "clock-out" : "clock-in")}
-      >
-        {live ? <LogOut /> : <LogIn />}
-        <span>{live ? "Clock Out" : "Clock In"}</span>
-      </button>
+      <div className="live-time-inline">
+        <i className="top-pulse-dot" aria-hidden="true" />
+        <b>
+          {now.toLocaleTimeString("en-IN", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </b>
+        <span>
+          ·{" "}
+          {now.toLocaleDateString("en-IN", {
+            weekday: "short",
+            day: "2-digit",
+            month: "short",
+          })}
+        </span>
+      </div>
     </div>
   );
 }
 
-/** Worked time including the shift still running, without asking the server. */
-function liveDuration(
-  clockInAt: string | null | undefined,
-  closedMinutes: number,
-  _tick: number,
-) {
-  if (!clockInAt) return "00:00";
-  const started = new Date(clockInAt).getTime();
-  const elapsed = Math.max(0, Math.floor((Date.now() - started) / 60000));
-  const total = closedMinutes + elapsed;
-  return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+const QUICK_NAV_ITEMS: Array<{
+  label: string;
+  subtitle: string;
+  to: string;
+  keywords: string;
+  permission?: string;
+}> = [
+  {
+    label: "Dashboard",
+    subtitle: "Operations analytics & overview",
+    to: "/",
+    keywords: "dashboard analytics overview home charts kpi",
+    permission: "dashboard.view",
+  },
+  {
+    label: "My Cases",
+    subtitle: "Assigned field & office desk queue",
+    to: "/my-cases",
+    keywords: "my cases desk queue assigned tasks",
+    permission: "case.view",
+  },
+  {
+    label: "All Cases",
+    subtitle: "Search & filter all case files",
+    to: "/cases",
+    keywords: "all cases list search investigations claims",
+    permission: "case.view",
+  },
+  {
+    label: "New Case",
+    subtitle: "Create a manual case entry",
+    to: "/cases?new=1",
+    keywords: "new case create add manual",
+    permission: "case.create",
+  },
+  {
+    label: "Import Cases",
+    subtitle: "Upload daily client Excel sheets",
+    to: "/imports",
+    keywords: "import excel csv upload master sheet",
+    permission: "import.view",
+  },
+  {
+    label: "Staff & HR",
+    subtitle: "Team directory, presence & profiles",
+    to: "/staff",
+    keywords: "staff team employees investigators directory users people",
+    permission: "staff.view",
+  },
+  {
+    label: "Add Staff Member",
+    subtitle: "Create employee profile & login",
+    to: "/staff?new=1",
+    keywords: "add staff create employee new user",
+    permission: "staff.create",
+  },
+  {
+    label: "HR Records",
+    subtitle: "Departments, designations & leave",
+    to: "/hr",
+    keywords: "hr records departments designations leave holidays",
+    permission: "hr.view",
+  },
+  {
+    label: "Activity & Audit Logs",
+    subtitle: "User activity, IP, GPS location & audit diffs",
+    to: "/activity",
+    keywords: "activity audit log location ip device history",
+    permission: "activity.view_self",
+  },
+  {
+    label: "Reports & Analytics",
+    subtitle: "Status, insurer & team performance exports",
+    to: "/reports",
+    keywords: "reports analytics export excel company tat",
+    permission: "reports.view",
+  },
+  {
+    label: "Administration",
+    subtitle: "System users, roles & settings",
+    to: "/admin",
+    keywords: "admin administration users roles permissions settings",
+    permission: "users.manage",
+  },
+];
+
+function GlobalSearchBar({ categories }: { categories: NavCategory[] }) {
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const [term, setTerm] = useState("");
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const debounced = useDebounced(term.trim(), 200);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const canCases = can("case.view");
+  const canStaff = can("staff.view");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+      } else if (e.key === "Escape") {
+        setOpen(false);
+        setActiveIdx(-1);
+        inputRef.current?.blur();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const casesQuery = useQuery({
+    queryKey: ["top-search", "cases", debounced],
+    enabled: canCases && debounced.length >= 2,
+    staleTime: 15000,
+    queryFn: () =>
+      api
+        .get<Page<CaseItem>>("/cases", {
+          params: { search: debounced, page_size: 5 },
+        })
+        .then((r) => r.data),
+  });
+
+  const staffQuery = useQuery({
+    queryKey: ["top-search", "staff", debounced],
+    enabled: canStaff && debounced.length >= 2,
+    staleTime: 20000,
+    queryFn: () =>
+      api
+        .get<Page<Staff>>("/staff", {
+          params: { search: debounced, page_size: 4 },
+        })
+        .then((r) => r.data),
+  });
+
+  const qLower = term.trim().toLowerCase();
+  const pageHits =
+    qLower.length >= 2
+      ? QUICK_NAV_ITEMS.filter(
+          (item) =>
+            (!item.permission ||
+              can(item.permission) ||
+              (item.to === "/activity" && (can("activity.view_all") || can("audit.view"))) ||
+              (item.to === "/admin" && (can("roles.manage") || can("settings.manage")))) &&
+            (item.label.toLowerCase().includes(qLower) ||
+              item.subtitle.toLowerCase().includes(qLower) ||
+              item.keywords.includes(qLower)),
+        ).slice(0, 4)
+      : [];
+
+  const queueHits =
+    qLower.length >= 2
+      ? categories
+          .filter((cat) => can(cat.permission))
+          .flatMap((cat) => [
+            ...(cat.label.toLowerCase().includes(qLower)
+              ? [
+                  {
+                    id: `cat-${cat.category}`,
+                    label: cat.label,
+                    sub: `${num(cat.total)} total cases`,
+                    to: `/${cat.slug}`,
+                  },
+                ]
+              : []),
+            ...cat.companies
+              .filter(
+                (co) =>
+                  co.name.toLowerCase().includes(qLower) ||
+                  co.short_name.toLowerCase().includes(qLower) ||
+                  co.code.toLowerCase().includes(qLower),
+              )
+              .map((co) => ({
+                id: `co-${cat.category}-${co.id}`,
+                label: `${co.short_name} — ${cat.label}`,
+                sub: `${co.name} · ${num(co.count)} cases`,
+                to: `/${cat.slug}?company_id=${co.id}`,
+              })),
+          ])
+          .slice(0, 4)
+      : [];
+
+  const caseHits = casesQuery.data?.items ?? [];
+  const staffHits = staffQuery.data?.items ?? [];
+
+  const allTargets = [
+    ...pageHits.map((p) => p.to),
+    ...queueHits.map((q) => q.to),
+    ...caseHits.map((c) => `/cases/${c.id}`),
+    ...staffHits.map((s) => `/staff/${s.id}`),
+  ];
+
+  const showDropdown = open && term.trim().length >= 2;
+  const searching = casesQuery.isFetching || staffQuery.isFetching;
+  const hasAny =
+    pageHits.length > 0 ||
+    queueHits.length > 0 ||
+    caseHits.length > 0 ||
+    staffHits.length > 0;
+
+  function goTo(path: string) {
+    setOpen(false);
+    setActiveIdx(-1);
+    navigate(path);
+  }
+
+  function goToCaseSearch(query: string) {
+    const clean = query.trim();
+    if (!clean) return;
+    goTo(`/cases?search=${encodeURIComponent(clean)}`);
+  }
+
+  let cursor = 0;
+
+  return (
+    <div className="top-search-wrap" ref={wrapRef}>
+      <form
+        className={showDropdown ? "top-search open" : "top-search"}
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (activeIdx >= 0 && allTargets[activeIdx]) {
+            goTo(allTargets[activeIdx]);
+            return;
+          }
+          if (caseHits.length === 1 && !pageHits.length && !staffHits.length && !queueHits.length) {
+            goTo(`/cases/${caseHits[0].id}`);
+          } else if (
+            !caseHits.length &&
+            (pageHits.length || queueHits.length || staffHits.length)
+          ) {
+            goTo(allTargets[0]);
+          } else {
+            goToCaseSearch(term);
+          }
+        }}
+      >
+        <Search size={15} className="top-search-ico" />
+        <input
+          ref={inputRef}
+          type="search"
+          aria-label="Global workspace search"
+          placeholder="Search cases, insurers, staff or pages…"
+          value={term}
+          onFocus={() => setOpen(true)}
+          onChange={(e) => {
+            setTerm(e.target.value);
+            setActiveIdx(-1);
+            setOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (!showDropdown || !allTargets.length) return;
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActiveIdx((i) => (i + 1) % allTargets.length);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActiveIdx((i) => (i <= 0 ? allTargets.length - 1 : i - 1));
+            }
+          }}
+        />
+        {term ? (
+          <button
+            type="button"
+            className="top-search-clear"
+            aria-label="Clear search"
+            onClick={() => {
+              setTerm("");
+              setActiveIdx(-1);
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={13} />
+          </button>
+        ) : (
+          <kbd className="top-search-kbd">Ctrl K</kbd>
+        )}
+      </form>
+
+      {showDropdown && (
+        <div className="top-search-popover" role="listbox" aria-label="Search suggestions">
+          {!hasAny && searching ? (
+            <div className="top-search-empty">Searching live records…</div>
+          ) : !hasAny ? (
+            <div className="top-search-empty">
+              No direct matches for “{debounced}” — press Enter to filter Cases table.
+            </div>
+          ) : (
+            <>
+              {pageHits.length > 0 && (
+                <div className="top-search-group">
+                  <div className="top-search-head">
+                    <span>Pages &amp; Modules</span>
+                    <small>{pageHits.length} quick jump</small>
+                  </div>
+                  {pageHits.map((item) => {
+                    const idx = cursor++;
+                    return (
+                      <button
+                        key={item.to + item.label}
+                        type="button"
+                        className={
+                          idx === activeIdx
+                            ? "top-search-item selected"
+                            : "top-search-item"
+                        }
+                        onClick={() => goTo(item.to)}
+                      >
+                        <div className="top-search-item-main">
+                          <b>{item.label}</b>
+                          <small>{item.subtitle}</small>
+                        </div>
+                        <ChevronRight size={14} className="muted" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {queueHits.length > 0 && (
+                <div className="top-search-group">
+                  <div className="top-search-head">
+                    <span>Insurers &amp; Queues</span>
+                    <small>{queueHits.length} matching</small>
+                  </div>
+                  {queueHits.map((q) => {
+                    const idx = cursor++;
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        className={
+                          idx === activeIdx
+                            ? "top-search-item selected"
+                            : "top-search-item"
+                        }
+                        onClick={() => goTo(q.to)}
+                      >
+                        <div className="top-search-item-main">
+                          <b>{q.label}</b>
+                          <small>{q.sub}</small>
+                        </div>
+                        <ChevronRight size={14} className="muted" />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {caseHits.length > 0 && (
+                <div className="top-search-group">
+                  <div className="top-search-head">
+                    <span>Cases</span>
+                    <small>{num(casesQuery.data?.meta.total ?? caseHits.length)} found</small>
+                  </div>
+                  {caseHits.map((c) => {
+                    const idx = cursor++;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className={
+                          idx === activeIdx
+                            ? "top-search-item selected"
+                            : "top-search-item"
+                        }
+                        onClick={() => goTo(`/cases/${c.id}`)}
+                      >
+                        <div className="top-search-item-main">
+                          <b>
+                            {c.case_number} · {c.life_assured_name}
+                          </b>
+                          <small>
+                            {c.company_code}
+                            {c.policy_number ? ` · Policy ${c.policy_number}` : ""}
+                            {c.krn_no ? ` · KRN ${c.krn_no}` : ""}
+                          </small>
+                        </div>
+                        <Status value={c.status} label={c.status_label} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {staffHits.length > 0 && (
+                <div className="top-search-group">
+                  <div className="top-search-head">
+                    <span>Staff</span>
+                    <small>{staffHits.length} matching</small>
+                  </div>
+                  {staffHits.map((s) => {
+                    const idx = cursor++;
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        className={
+                          idx === activeIdx
+                            ? "top-search-item selected"
+                            : "top-search-item"
+                        }
+                        onClick={() => goTo(`/staff/${s.id}`)}
+                      >
+                        <div className="top-search-staff">
+                          <StaffAvatar
+                            employeeId={s.id}
+                            name={s.full_name}
+                            hasPhoto={s.has_profile_photo}
+                            size="sm"
+                          />
+                          <div className="top-search-item-main">
+                            <b>{s.full_name}</b>
+                            <small>
+                              {s.employee_code} · {s.staff_category.replaceAll("_", " ")}
+                            </small>
+                          </div>
+                        </div>
+                        <Online online={s.is_online} />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {canCases && (
+            <button
+              type="button"
+              className="top-search-foot"
+              onClick={() => goToCaseSearch(term)}
+            >
+              <Search size={13} />
+              <span>Filter All Cases by “{term.trim()}”</span>
+              <ChevronRight size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function NotificationBell() {

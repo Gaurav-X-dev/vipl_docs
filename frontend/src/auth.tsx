@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { api, clearSession, hasToken, saveSession } from "./api";
+import { refreshGeoIfGranted } from "./geo";
 import type { User } from "./types";
 
 type AuthValue = {
@@ -18,6 +19,7 @@ type AuthValue = {
     remember_me?: boolean,
   ) => Promise<void>;
   logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
   can: (permission: string) => boolean;
 };
 const AuthContext = createContext<AuthValue | null>(null);
@@ -37,13 +39,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     if (!user) return;
-    const ping = () =>
+    void refreshGeoIfGranted();
+    let lastPingAt = 0;
+    const ping = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastPingAt < 15000) return;
+      lastPingAt = now;
       api
         .post("/auth/heartbeat", { page: location.pathname })
         .catch(() => undefined);
-    ping();
-    const id = setInterval(ping, 60000);
-    return () => clearInterval(id);
+    };
+    ping(true);
+    const id = setInterval(() => ping(true), 45000);
+    const onResume = () => {
+      if (document.visibilityState === "visible") ping(false);
+    };
+    window.addEventListener("focus", onResume);
+    document.addEventListener("visibilitychange", onResume);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener("focus", onResume);
+      document.removeEventListener("visibilitychange", onResume);
+    };
   }, [user]);
   const value = useMemo<AuthValue>(
     () => ({
@@ -65,6 +82,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           clearSession();
           setUser(null);
         }
+      },
+      refreshUser: async () => {
+        if (!hasToken()) return;
+        const { data } = await api.get("/auth/me");
+        setUser(data);
       },
       can: (p) =>
         Boolean(user?.is_super_admin || user?.permissions.includes(p)),

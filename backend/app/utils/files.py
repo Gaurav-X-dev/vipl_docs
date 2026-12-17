@@ -11,6 +11,7 @@ Rules enforced here:
 from __future__ import annotations
 
 import hashlib
+import io
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -130,3 +131,62 @@ def resolve_storage_path(relative_path: str) -> Path:
     if root not in candidate.parents and candidate != root:
         raise ValidationError("Invalid file path.")
     return candidate
+
+
+def compress_image_payload(
+    extension: str,
+    content_type: str,
+    payload: bytes,
+    *,
+    max_dimension: int = 1280,
+    quality: int = 80,
+) -> tuple[str, str, bytes]:
+    """Optimise and resize uploaded photos via Pillow so stored files stay light.
+
+    Non-image uploads (e.g. PDFs) and already small lossless sprites pass through
+    unless oversized. Any EXIF orientation flag is baked into pixels cleanly.
+    """
+    if not content_type.startswith("image/"):
+        return extension, content_type, payload
+
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return extension, content_type, payload
+
+    try:
+        with Image.open(io.BytesIO(payload)) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            w, h = img.size
+            resized = False
+            if max(w, h) > max_dimension:
+                img.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+                resized = True
+
+            has_alpha = img.mode in ("RGBA", "LA") or (
+                img.mode == "P" and "transparency" in img.info
+            )
+            buf = io.BytesIO()
+            if extension == ".webp":
+                out_img = img.convert("RGBA" if has_alpha else "RGB")
+                out_img.save(buf, format="WEBP", quality=quality, method=4)
+                out_ext, out_type = ".webp", "image/webp"
+            elif has_alpha and extension == ".png":
+                # Flatten transparent PNG avatars onto clean white -> lightweight JPEG
+                bg = Image.new("RGB", img.size, (255, 255, 255))
+                rgba = img.convert("RGBA")
+                bg.paste(rgba, mask=rgba.split()[3])
+                bg.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
+                out_ext, out_type = ".jpg", "image/jpeg"
+            else:
+                out_img = img.convert("RGB")
+                out_img.save(buf, format="JPEG", quality=quality, optimize=True, progressive=True)
+                out_ext, out_type = ".jpg", "image/jpeg"
+
+            compressed = buf.getvalue()
+            if compressed and (resized or len(compressed) < len(payload)):
+                return out_ext, out_type, compressed
+    except Exception:
+        return extension, content_type, payload
+
+    return extension, content_type, payload

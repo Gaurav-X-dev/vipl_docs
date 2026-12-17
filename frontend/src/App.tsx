@@ -6,15 +6,12 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Cases from "./pages/Cases";
 import MyCases from "./pages/MyCases";
-import Attendance from "./pages/Attendance";
 import ActivityLog from "./pages/ActivityLog";
 import CaseDetail from "./pages/CaseDetail";
 import Imports from "./pages/Imports";
 import StaffPage from "./pages/Staff";
 import StaffDetail from "./pages/StaffDetail";
-import Companies from "./pages/Companies";
 import HR from "./pages/HR";
-import Templates from "./pages/Templates";
 import Reports from "./pages/Reports";
 import Audit from "./pages/Audit";
 import Admin from "./pages/Admin";
@@ -36,9 +33,12 @@ export default function App() {
         <Route path="investigation" element={<Cases />} />
         <Route path="death-claim" element={<Cases />} />
         <Route path="my-cases" element={<MyCases />} />
-        <Route path="attendance" element={<Attendance />} />
+        <Route path="attendance" element={<Navigate to="/" replace />} />
         <Route path="activity" element={<ActivityLog />} />
         <Route path="cases/:id" element={<CaseDetail />} />
+        <Route path="investigations/:id" element={<CaseDetail />} />
+        <Route path="death-claims/:id" element={<CaseDetail />} />
+        <Route path="cases/assigned-to-me" element={<MyCases />} />
         <Route path="imports" element={<Imports />} />
         <Route
           path="imports/investigation"
@@ -51,8 +51,8 @@ export default function App() {
         <Route path="staff" element={<StaffPage />} />
         <Route path="staff/:id" element={<StaffDetail />} />
         <Route path="hr" element={<HR />} />
-        <Route path="companies" element={<Companies />} />
-        <Route path="templates" element={<Templates />} />
+        <Route path="companies" element={<Navigate to="/" replace />} />
+        <Route path="templates" element={<Navigate to="/" replace />} />
         <Route path="reports" element={<Reports />} />
         <Route path="audit" element={<Audit />} />
         <Route path="admin" element={<Admin />} />

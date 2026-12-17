@@ -17,9 +17,10 @@ import {
   UserRoundCheck,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, download, errorMessage } from "../api";
 import { useAuth } from "../auth";
+import { isValidEmail, isValidPhone } from "../validation";
 import {
   Card,
   Empty,
@@ -52,6 +53,7 @@ import {
   asOptions,
   titleCase,
   type AssignmentRow,
+  type AssignableStaff,
   type AuditLog,
   type CaseDetail as CaseDetailType,
   type CaseDocument,
@@ -59,7 +61,6 @@ import {
   type CaseNote,
   type GeneratedDocument,
   type MissingField,
-  type StaffStatus,
   type StatusHistoryRow,
   type TimelineEvent,
 } from "../types";
@@ -71,7 +72,7 @@ import {
   WorkflowTab,
 } from "../casestage";
 import { OfficeAssignDialog } from "../office";
-import { EvidenceDialog, PhotoUploadPanel } from "../evidence";
+import { EvidenceDialog, InlinePhotoField, PhotoUploadPanel } from "../evidence";
 
 /** Pull the server's list of empty required fields out of an API error. */
 function missingFields(error: unknown): MissingField[] {
@@ -81,6 +82,82 @@ function missingFields(error: unknown): MissingField[] {
     }
   )?.response?.data?.error?.details?.missing;
   return Array.isArray(details) ? details : [];
+}
+
+/** Validate all required/typed form answers before sending a full submission. */
+function validateDynamicForm(
+  formData: CaseForm | undefined,
+  mergedValues: Record<string, unknown>,
+): { fieldErrors: MissingField[]; errorMsg: string | null } {
+  if (!formData?.template) return { fieldErrors: [], errorMsg: null };
+  const fieldErrors: MissingField[] = [];
+  for (const section of formData.template.sections) {
+    for (const field of section.fields) {
+      if (field.field_type === "HEADING" || field.is_readonly) continue;
+      const raw = mergedValues[field.field_key];
+      let str = "";
+      if (field.field_type === "TABLE") {
+        str =
+          Array.isArray(raw) &&
+          raw.some(
+            (row) =>
+              row &&
+              typeof row === "object" &&
+              Object.values(row as Record<string, unknown>).some(
+                (v) => String(v ?? "").trim() !== "",
+              ),
+          )
+            ? "ok"
+            : "";
+      } else {
+        str =
+          raw == null
+            ? ""
+            : Array.isArray(raw)
+              ? raw.length
+                ? "ok"
+                : ""
+              : String(raw).trim();
+      }
+
+      if (field.is_required && !str) {
+        fieldErrors.push({
+          field_key: field.field_key,
+          label: field.label,
+          section: section.title,
+        });
+        continue;
+      }
+      if (!str) continue;
+      if (field.field_type === "EMAIL" && !isValidEmail(str)) {
+        fieldErrors.push({
+          field_key: field.field_key,
+          label: `${field.label} (invalid email)`,
+          section: section.title,
+        });
+      } else if (field.field_type === "PHONE" && !isValidPhone(str)) {
+        fieldErrors.push({
+          field_key: field.field_key,
+          label: `${field.label} (invalid phone)`,
+          section: section.title,
+        });
+      } else if (
+        (field.field_type === "NUMBER" || field.field_type === "CURRENCY") &&
+        Number.isNaN(Number(str.replace(/,/g, "")))
+      ) {
+        fieldErrors.push({
+          field_key: field.field_key,
+          label: `${field.label} (must be numeric)`,
+          section: section.title,
+        });
+      }
+    }
+  }
+  if (!fieldErrors.length) return { fieldErrors: [], errorMsg: null };
+  return {
+    fieldErrors,
+    errorMsg: `${fieldErrors.length} required or invalid field${fieldErrors.length === 1 ? "" : "s"} highlighted below.`,
+  };
 }
 
 /** Scroll a form field into view and put the cursor in it. */
@@ -98,13 +175,79 @@ function focusField(fieldKey: string) {
   });
 }
 
+const ASSIGNEE_STATUSES = new Set([
+  "ACCEPTED",
+  "WIP",
+  "FIELD_INVESTIGATION",
+  "DOCUMENTS_PENDING",
+  "RIP",
+  "REPORT_SUBMITTED",
+]);
+
+const STATUS_PERM_MAP: Record<string, string[]> = {
+  IMPORTED: ["case.edit"],
+  UNASSIGNED: ["case.assign", "case.reassign"],
+  ASSIGNED: ["case.assign", "case.reassign"],
+  ACCEPTED: ["case.edit"],
+  WIP: ["case.edit"],
+  FIELD_INVESTIGATION: ["case.edit"],
+  DOCUMENTS_PENDING: ["case.edit"],
+  RIP: ["case.edit"],
+  REPORT_SUBMITTED: ["case.edit"],
+  AWAITING_OFFICE_ASSIGNMENT: ["case.assign_office", "case.process_office", "case.edit"],
+  OFFICE_PROCESSING: ["case.assign_office", "case.process_office"],
+  UNDER_REVIEW: ["case.process_office", "case.review"],
+  QUALITY_CHECK: ["case.review"],
+  CORRECTION_REQUIRED: ["case.review"],
+  VERIFIED: ["case.review"],
+  REJECTED: ["case.review"],
+  COMPLETED: ["case.complete"],
+  CANCELLED: ["case.delete"],
+};
+
+function filterAllowedTransitions(
+  allowed: string[],
+  isSuperAdmin: boolean,
+  isAssignee: boolean,
+  isOfficeOwner: boolean,
+  can: (perm: string) => boolean,
+): string[] {
+  if (isSuperAdmin) return allowed;
+  return allowed.filter((target) => {
+    if (isAssignee && ASSIGNEE_STATUSES.has(target)) return true;
+    if (isOfficeOwner && (target === "UNDER_REVIEW" || target === "OFFICE_PROCESSING")) {
+      return true;
+    }
+    const req = STATUS_PERM_MAP[target] ?? [];
+    return req.some((code) => can(code));
+  });
+}
+
 export default function CaseDetail() {
   const { id = "" } = useParams();
-  const { can } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, can } = useAuth();
   const client = useQueryClient();
   const toast = useToast();
-  const [tab, setTab] = useState("overview");
-  const [values, setValues] = useState<Record<string, string>>({});
+  const initialTab = searchParams.get("tab") || "overview";
+  const [tab, setTab] = useState(initialTab);
+  const [values, setValues] = useState<Record<string, unknown>>({});
+
+  useEffect(() => {
+    const requested = searchParams.get("tab");
+    if (requested && requested !== tab) {
+      setTab(requested);
+    }
+  }, [searchParams, tab]);
+
+  function selectTab(next: string) {
+    setTab(next);
+    if (searchParams.has("tab")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("tab");
+      setSearchParams(nextParams, { replace: true });
+    }
+  }
   const [missing, setMissing] = useState<MissingField[]>([]);
   const [dialog, setDialog] = useState<
     | "assign"
@@ -150,9 +293,9 @@ export default function CaseDetail() {
 
   const merged = useMemo(() => {
     const server = form.data?.values ?? {};
-    const flat: Record<string, string> = {};
+    const flat: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(server)) {
-      flat[key] = entry.value ?? "";
+      flat[key] = entry.value_json ?? entry.value ?? "";
     }
     return { ...flat, ...values };
   }, [form.data, values]);
@@ -160,8 +303,9 @@ export default function CaseDetail() {
   const save = useMutation({
     mutationFn: (submit: boolean) =>
       api.put(`/cases/${id}/form`, { values: merged, submit }),
-    onSuccess: (_data, submit) => {
-      toast.success(submit ? "Report submitted for review." : "Draft saved.");
+    onSuccess: (response, submit) => {
+      const msg = (response.data as { message?: string })?.message;
+      toast.success(msg || (submit ? "Report submitted for review." : "Draft saved."));
       setMissing([]);
       setValues({});
       invalidate();
@@ -177,6 +321,19 @@ export default function CaseDetail() {
         focusField(found[0].field_key);
       }
     },
+  });
+
+  const claimOffice = useMutation({
+    mutationFn: () =>
+      api.post(`/cases/${id}/assign-office`, {
+        office_staff_id: user?.id,
+        notes: "Started office processing directly from case workspace",
+      }),
+    onSuccess: () => {
+      toast.success("Case moved to your Office Processing desk.");
+      invalidate();
+    },
+    onError: (e) => toast.error(errorMessage(e)),
   });
 
   const generate = useMutation({
@@ -212,8 +369,29 @@ export default function CaseDetail() {
   const canReview = can("case.review");
   const canGenerate = can("document.generate");
   const canUpload = can("document.upload");
+  const isAssignee = Boolean(user?.id && c.assigned_to?.id === user.id);
+  const isOfficeOwner = Boolean(user?.id && c.office_staff?.id === user.id);
+  const allowedForUser = filterAllowedTransitions(
+    c.allowed_transitions,
+    Boolean(user?.is_super_admin),
+    isAssignee,
+    isOfficeOwner,
+    can,
+  );
   const template = form.data?.template;
   const dirty = Object.keys(values).length > 0;
+
+  function handleFormSubmit() {
+    const check = validateDynamicForm(form.data, merged);
+    if (check.fieldErrors.length) {
+      setMissing(check.fieldErrors);
+      toast.error(check.errorMsg || "Please check required fields.");
+      selectTab("form");
+      focusField(check.fieldErrors[0].field_key);
+      return;
+    }
+    save.mutate(true);
+  }
 
   return (
     <>
@@ -222,6 +400,7 @@ export default function CaseDetail() {
       </Link>
 
       <PageHeader
+        eyebrow={c.category === "DEATH_CLAIM" ? "Death claim dossier" : "Investigation dossier"}
         title={c.case_number}
         subtitle={`${c.company_name} · ${c.case_type_name}`}
         actions={
@@ -261,7 +440,32 @@ export default function CaseDetail() {
                 "QUALITY_CHECK",
               ].includes(c.status) && (
                 <button className="primary" onClick={() => setDialog("review")}>
-                  Review report
+                  Review &amp; approve
+                </button>
+              )}
+            {canReview && c.status === "UNDER_REVIEW" && (
+              <button
+                className="secondary"
+                onClick={() => openStatus("QUALITY_CHECK")}
+              >
+                Quality check
+              </button>
+            )}
+            {(can("case.process_office") || can("case.assign_office")) &&
+              user?.id &&
+              !c.office_staff &&
+              ["REPORT_SUBMITTED", "AWAITING_OFFICE_ASSIGNMENT"].includes(
+                c.status,
+              ) && (
+                <button
+                  className="secondary"
+                  disabled={claimOffice.isPending}
+                  onClick={() => claimOffice.mutate()}
+                >
+                  <Building2 />{" "}
+                  {claimOffice.isPending
+                    ? "Starting…"
+                    : "Start office work"}
                 </button>
               )}
             {can("case.assign_office") &&
@@ -269,25 +473,23 @@ export default function CaseDetail() {
               !["COMPLETED", "VERIFIED", "CANCELLED", "REJECTED"].includes(
                 c.status,
               ) && (
-                <button className="primary" onClick={() => setDialog("office")}>
+                <button className="secondary" onClick={() => setDialog("office")}>
                   <Building2 />{" "}
                   {c.office_staff ? "Reassign office" : "Assign to office"}
                 </button>
               )}
             {can("investigation.edit") &&
+              (isAssignee || canAssign || Boolean(user?.is_super_admin)) &&
               !c.field_submitted_at &&
               !FIELD_STAGE_OVER.includes(c.status) &&
               !["IMPORTED", "UNASSIGNED"].includes(c.status) && (
                 <button
-                  className="primary"
+                  className="secondary"
                   onClick={() => setDialog("submit-office")}
                 >
                   <Send /> Submit to office
                 </button>
               )}
-            {/* The office staff's own hand-off. Without this their only
-                route onward was the status badge, which does not look like a
-                button. */}
             {can("case.process_office") && c.status === "OFFICE_PROCESSING" && (
               <button
                 className="primary"
@@ -336,8 +538,8 @@ export default function CaseDetail() {
         <button
           className="hero-status"
           onClick={() => setDialog("status")}
-          title="Change status"
-          disabled={!c.allowed_transitions.length}
+          title={allowedForUser.length ? "Change status" : "No status changes permitted for your role"}
+          disabled={!allowedForUser.length}
         >
           <Status value={c.status} label={c.status_label} />
         </button>
@@ -382,6 +584,143 @@ export default function CaseDetail() {
         </div>
       </div>
 
+      <div className="flow-stepper" aria-label="Case progress">
+        <button
+          type="button"
+          className={`flow-step ${["IMPORTED", "UNASSIGNED", "ASSIGNED", "ACCEPTED", "WIP", "FIELD_INVESTIGATION", "DOCUMENTS_PENDING"].includes(c.status) ? "current" : "done"}`}
+          onClick={() => selectTab("overview")}
+        >
+          <span className="flow-step-num">1</span>
+          <span>
+            <b>1. Case &amp; Field</b>
+            <small>{c.assigned_to ? c.assigned_to.full_name : "Ready to work"}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`flow-step ${tab === "form" || ["WIP", "RIP", "OFFICE_PROCESSING", "CORRECTION_REQUIRED"].includes(c.status) ? "current" : form.data && form.data.completion_percent >= 100 ? "done" : ""}`}
+          onClick={() => selectTab("form")}
+        >
+          <span className="flow-step-num">2</span>
+          <span>
+            <b>2. Fill Report Form</b>
+            <small>
+              {form.data
+                ? `${form.data.completion_percent}% complete · Click to fill`
+                : "Open verification form"}
+            </small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`flow-step ${["REPORT_SUBMITTED", "AWAITING_OFFICE_ASSIGNMENT", "OFFICE_PROCESSING", "UNDER_REVIEW", "QUALITY_CHECK"].includes(c.status) ? "current" : ["VERIFIED", "COMPLETED"].includes(c.status) ? "done" : ""}`}
+          onClick={() => selectTab("workflow")}
+        >
+          <span className="flow-step-num">3</span>
+          <span>
+            <b>3. Review &amp; Approve</b>
+            <small>{c.status_label}</small>
+          </span>
+        </button>
+        <button
+          type="button"
+          className={`flow-step ${c.status === "COMPLETED" ? "done" : ""}`}
+          onClick={() => selectTab("documents")}
+        >
+          <span className="flow-step-num">4</span>
+          <span>
+            <b>4. Final Report</b>
+            <small>{c.status === "COMPLETED" ? "Ready to download" : "Generate Word / PDF"}</small>
+          </span>
+        </button>
+      </div>
+
+      {c.status === "CORRECTION_REQUIRED" && form.data?.can_edit && (
+        <div className="banner warning" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <b>Action required · Returned for correction</b>
+            <span>
+              {form.data.correction_remark ||
+                "Please update the highlighted answers in the form and resubmit."}
+            </span>
+          </div>
+          {tab !== "form" && (
+            <button type="button" className="primary small" onClick={() => selectTab("form")}>
+              Open form &amp; fix
+            </button>
+          )}
+        </div>
+      )}
+
+      {["ASSIGNED", "ACCEPTED", "WIP", "FIELD_INVESTIGATION", "DOCUMENTS_PENDING", "RIP"].includes(
+        c.status,
+      ) &&
+        form.data?.can_edit &&
+        tab !== "form" && (
+          <div className="banner info" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <b>Field Desk · Form {form.data.completion_percent}% complete</b>
+              <span>
+                Upload evidence photos, fill the verification checklist, select outcome and submit the report.
+              </span>
+            </div>
+            <button type="button" className="primary small" onClick={() => selectTab("form")}>
+              <FileText size={14} /> Open form
+            </button>
+          </div>
+        )}
+
+      {["REPORT_SUBMITTED", "AWAITING_OFFICE_ASSIGNMENT"].includes(c.status) &&
+        !c.office_staff &&
+        (can("case.process_office") || can("case.assign_office")) && (
+          <div className="banner info" style={{ justifyContent: "space-between", alignItems: "center" }}>
+            <div>
+              <b>Office Queue · Field stage submitted</b>
+              <span>
+                Claim this case onto your desk with Start office work, or assign it to a back-office processor.
+              </span>
+            </div>
+            <div className="actions">
+              {can("case.process_office") && (
+                <button
+                  type="button"
+                  className="primary small"
+                  disabled={claimOffice.isPending}
+                  onClick={() => claimOffice.mutate()}
+                >
+                  <Building2 size={14} /> {claimOffice.isPending ? "Starting…" : "Start office work"}
+                </button>
+              )}
+              {can("case.assign_office") && (
+                <button type="button" className="secondary small" onClick={() => setDialog("office")}>
+                  Assign office staff
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+      {c.status === "OFFICE_PROCESSING" && can("case.process_office") && (
+        <div className="banner info" style={{ justifyContent: "space-between", alignItems: "center" }}>
+          <div>
+            <b>Office Processing · With {c.office_staff?.full_name ?? "office desk"}</b>
+            <span>
+              Verify details in Investigation Form, preview DOCX/PDF, then send for review.
+            </span>
+          </div>
+          <div className="actions">
+            {tab !== "form" && (
+              <button type="button" className="secondary small" onClick={() => selectTab("form")}>
+                Review form
+              </button>
+            )}
+            <button type="button" className="primary small" onClick={() => openStatus("UNDER_REVIEW")}>
+              <Send size={14} /> Send for review
+            </button>
+          </div>
+        </div>
+      )}
+
       <Tabs
         tabs={[
           { key: "overview", label: "Overview" },
@@ -395,7 +734,7 @@ export default function CaseDetail() {
           ...(can("audit.view") ? [{ key: "audit", label: "Audit" }] : []),
         ]}
         active={tab}
-        onChange={setTab}
+        onChange={selectTab}
       />
 
       {tab === "overview" && <OverviewTab c={c} />}
@@ -403,6 +742,7 @@ export default function CaseDetail() {
       {tab === "form" && (
         <FormTab
           caseId={id}
+          caseStatus={c.status}
           form={form.data}
           isLoading={form.isLoading}
           isError={form.isError}
@@ -412,10 +752,12 @@ export default function CaseDetail() {
           dirty={dirty}
           saving={save.isPending}
           onSave={() => save.mutate(false)}
-          onSubmit={() => save.mutate(true)}
+          onSubmit={handleFormSubmit}
           templateName={template?.name}
           missing={missing}
           onJump={focusField}
+          canUpload={canUpload}
+          onOpenUpload={() => setDialog("upload")}
         />
       )}
       {tab === "documents" && (
@@ -432,6 +774,13 @@ export default function CaseDetail() {
           onAssignOffice={() => setDialog("office")}
           onSubmitToOffice={() => setDialog("submit-office")}
           onUpdateVisit={() => setDialog("visit")}
+          onOpenForm={() => selectTab("form")}
+          onSendForReview={() => openStatus("UNDER_REVIEW")}
+          onReviewApprove={() => setDialog("review")}
+          onMarkCompleted={() => openStatus("COMPLETED")}
+          onDownloadDocx={() => generate.mutate("DOCX")}
+          onDownloadPdf={() => generate.mutate("PDF")}
+          generating={generate.isPending}
         />
       )}
       {tab === "assignment" && <AssignmentTab caseId={id} />}
@@ -451,7 +800,7 @@ export default function CaseDetail() {
       <StatusDialog
         open={dialog === "status"}
         caseId={id}
-        allowed={c.allowed_transitions}
+        allowed={allowedForUser}
         currentOutcome={c.outcome}
         preset={presetStatus}
         onClose={() => {
@@ -463,6 +812,8 @@ export default function CaseDetail() {
       <ReviewDialog
         open={dialog === "review"}
         caseId={id}
+        currentOutcome={c.outcome}
+        canComplete={can("case.complete")}
         onClose={() => setDialog(null)}
         onDone={invalidate}
       />
@@ -481,6 +832,7 @@ export default function CaseDetail() {
       <OfficeAssignDialog
         open={dialog === "office"}
         caseId={id}
+        currentStaffId={c.office_staff?.id}
         onClose={() => setDialog(null)}
         onDone={invalidate}
       />
@@ -488,6 +840,7 @@ export default function CaseDetail() {
         open={dialog === "submit-office"}
         caseId={id}
         currentOutcome={c.outcome}
+        completionPercent={form.data?.completion_percent}
         onClose={() => setDialog(null)}
         onDone={invalidate}
       />
@@ -673,7 +1026,154 @@ function ImportedProvenance({ c }: { c: CaseDetailType }) {
 }
 
 /* ---------------------------------------------------------------- Form */
+function normaliseTableRows(raw: unknown): Record<string, string>[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        const cleanRow: Record<string, string> = {};
+        for (const [k, v] of Object.entries(item)) {
+          cleanRow[k] = v == null ? "" : String(v);
+        }
+        return cleanRow;
+      }
+      return {};
+    });
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return normaliseTableRows(parsed);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function normaliseMultiValue(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => String(x));
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.map((x) => String(x));
+    } catch {
+      return raw
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function normaliseYesNoNa(raw: unknown, opts: string[]): string {
+  const s = raw == null ? "" : String(raw).trim();
+  if (!s) return "";
+  const hit = opts.find((o) => o.toLowerCase() === s.toLowerCase());
+  return hit ?? s;
+}
+
+function EditableTableField({
+  columns,
+  rows,
+  disabled,
+  onChange,
+}: {
+  columns: { key: string; label: string }[];
+  rows: Record<string, string>[];
+  disabled: boolean;
+  onChange: (next: Record<string, string>[]) => void;
+}) {
+  const cols = columns.length
+    ? columns
+    : [{ key: "item", label: "Details" }];
+
+  const updateCell = (rowIndex: number, colKey: string, val: string) => {
+    const next = rows.map((row, idx) =>
+      idx === rowIndex ? { ...row, [colKey]: val } : row,
+    );
+    onChange(next);
+  };
+
+  const addRow = () => {
+    const blank: Record<string, string> = {};
+    for (const c of cols) blank[c.key] = "";
+    onChange([...rows, blank]);
+  };
+
+  const removeRow = (rowIndex: number) => {
+    onChange(rows.filter((_, idx) => idx !== rowIndex));
+  };
+
+  return (
+    <div className="form-table-field">
+      <div className="form-table-scroll">
+        <table className="form-table-grid">
+          <thead>
+            <tr>
+              {cols.map((col) => (
+                <th key={col.key}>{col.label}</th>
+              ))}
+              {!disabled && <th style={{ width: 64 }}>Action</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.length ? (
+              rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {cols.map((col) => (
+                    <td key={col.key}>
+                      <input
+                        type="text"
+                        value={row[col.key] ?? ""}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          updateCell(rowIndex, col.key, e.target.value)
+                        }
+                      />
+                    </td>
+                  ))}
+                  {!disabled && (
+                    <td>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="Remove row"
+                        onClick={() => removeRow(rowIndex)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              ))
+            ) : (
+              <tr>
+                <td colSpan={cols.length + (disabled ? 0 : 1)}>
+                  <small className="muted">No entries added yet.</small>
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {!disabled && (
+        <div className="form-table-actions">
+          <small className="muted">
+            {rows.length} {rows.length === 1 ? "row" : "rows"}
+          </small>
+          <button type="button" className="secondary small" onClick={addRow}>
+            + Add row
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FormTab({
+  caseId,
+  caseStatus,
   form,
   isLoading,
   isError,
@@ -687,14 +1187,17 @@ function FormTab({
   templateName,
   missing = [],
   onJump,
+  canUpload,
+  onOpenUpload,
 }: {
   caseId: string;
+  caseStatus?: string;
   form?: CaseForm;
   isLoading: boolean;
   isError: boolean;
   error: unknown;
-  merged: Record<string, string>;
-  setValues: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  merged: Record<string, unknown>;
+  setValues: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
   dirty: boolean;
   saving: boolean;
   onSave: () => void;
@@ -702,7 +1205,16 @@ function FormTab({
   templateName?: string;
   missing?: MissingField[];
   onJump?: (fieldKey: string) => void;
+  canUpload?: boolean;
+  onOpenUpload?: () => void;
 }) {
+  const uploadedDocsQuery = useQuery({
+    queryKey: ["case-documents", caseId],
+    queryFn: () =>
+      api.get<CaseDocument[]>(`/cases/${caseId}/documents`).then((r) => r.data),
+  });
+  const uploadedDocs = uploadedDocsQuery.data ?? [];
+
   if (isLoading) return <Loading />;
   if (isError)
     return (
@@ -714,6 +1226,11 @@ function FormTab({
 
   const readOnly = !form.can_edit;
   const missingKeys = new Set(missing.map((m) => m.field_key));
+  const submitLabel =
+    caseStatus &&
+    ["AWAITING_OFFICE_ASSIGNMENT", "OFFICE_PROCESSING"].includes(caseStatus)
+      ? "Save & Send for Review"
+      : "Save & Submit Report";
 
   return (
     <>
@@ -775,19 +1292,169 @@ function FormTab({
         </div>
       )}
 
-      {form.template.sections.map((section) => (
-        <Card title={section.title} key={section.id}>
-          {section.description && (
-            <p className="card-note">{section.description}</p>
+      {form.template.sections.map((section) => {
+        const cleanTitle = section.title.replace(/\s*\(geo-tagged\)/gi, "").trim();
+        const cleanDesc =
+          section.description && /location tagging|geo/i.test(section.description)
+            ? "Upload photos from your computer or select an already-uploaded photo below. Attached photos are included in the Word/PDF report."
+            : section.description;
+        return (
+        <Card title={cleanTitle} key={section.id}>
+          {cleanDesc && (
+            <p className="card-note">{cleanDesc}</p>
           )}
           <div className="dynamic-form">
             {section.fields.map((field) => {
               const key = field.field_key;
-              const value = merged[key] ?? "";
+              const rawValue = merged[key];
+              const strValue =
+                rawValue == null
+                  ? ""
+                  : typeof rawValue === "string"
+                    ? rawValue
+                    : typeof rawValue === "number" ||
+                        typeof rawValue === "boolean"
+                      ? String(rawValue)
+                      : "";
               const disabled = readOnly || field.is_readonly;
-              const change = (next: string) =>
+              const change = (next: unknown) =>
                 setValues((v) => ({ ...v, [key]: next }));
               const bankSupplied = field.source === "BANK_SUPPLIED";
+
+              if (field.field_type === "HEADING") {
+                return (
+                  <div className="form-field-block span-2" key={field.id}>
+                    <strong>{field.label}</strong>
+                    {field.help_text && <small>{field.help_text}</small>}
+                  </div>
+                );
+              }
+
+              if (field.field_type === "TABLE") {
+                const tableRows = normaliseTableRows(rawValue);
+                return (
+                  <div
+                    className={[
+                      "form-field-block",
+                      "span-2",
+                      missingKeys.has(key) ? "field-missing" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={field.id}
+                    data-field={key}
+                  >
+                    <span>
+                      {field.label}
+                      {field.is_required && <i> *</i>}
+                    </span>
+                    <EditableTableField
+                      columns={field.table_columns ?? []}
+                      rows={tableRows}
+                      disabled={disabled}
+                      onChange={change}
+                    />
+                    {field.help_text && <small>{field.help_text}</small>}
+                  </div>
+                );
+              }
+
+              if (field.field_type === "MULTI_SELECT") {
+                const selectedOpts = normaliseMultiValue(rawValue);
+                const opts = (field.options ?? []).map(String);
+                const toggleOpt = (opt: string) => {
+                  if (disabled) return;
+                  const exists = selectedOpts.includes(opt);
+                  change(
+                    exists
+                      ? selectedOpts.filter((x) => x !== opt)
+                      : [...selectedOpts, opt],
+                  );
+                };
+                return (
+                  <div
+                    className={[
+                      "form-field-block",
+                      field.col_span >= 12 ? "span-2" : "",
+                      missingKeys.has(key) ? "field-missing" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={field.id}
+                    data-field={key}
+                  >
+                    <span>
+                      {field.label}
+                      {field.is_required && <i> *</i>}
+                    </span>
+                    <div className="form-checkbox-group">
+                      {opts.map((opt) => {
+                        const checked = selectedOpts.includes(opt);
+                        return (
+                          <button
+                            key={opt}
+                            type="button"
+                            disabled={disabled}
+                            className={`form-checkbox-pill ${checked ? "checked" : ""}`}
+                            onClick={() => toggleOpt(opt)}
+                          >
+                            {checked ? "✓ " : ""}
+                            {opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              }
+
+              if (field.field_type === "IMAGE") {
+                const help =
+                  field.help_text && !/location tagging|geo/i.test(field.help_text)
+                    ? field.help_text
+                    : undefined;
+                return (
+                  <div
+                    className={[
+                      "form-field-block",
+                      field.col_span >= 12 ? "span-2" : "",
+                      missingKeys.has(key) ? "field-missing" : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    key={field.id}
+                    data-field={key}
+                  >
+                    <span>
+                      {field.label}
+                      {field.is_required && <i> *</i>}
+                    </span>
+                    <InlinePhotoField
+                      caseId={caseId}
+                      fieldLabel={field.label}
+                      value={strValue}
+                      disabled={disabled}
+                      canUpload={canUpload}
+                      uploadedDocs={uploadedDocs}
+                      onChange={change}
+                      onOpenFullUploader={onOpenUpload}
+                    />
+                    {help && <small>{help}</small>}
+                  </div>
+                );
+              }
+
+              const ynOpts = (field.options ?? []).length
+                ? (field.options ?? []).map(String)
+                : ["Yes", "No", "NA"];
+              const selectOptions =
+                field.field_type === "YES_NO_NA"
+                  ? ynOpts
+                  : (field.options ?? []).map(String);
+              const selectValue =
+                field.field_type === "YES_NO_NA"
+                  ? normaliseYesNoNa(strValue, selectOptions)
+                  : strValue;
 
               return (
                 <label
@@ -807,7 +1474,7 @@ function FormTab({
 
                   {field.field_type === "TEXTAREA" ? (
                     <TextArea
-                      value={value}
+                      value={strValue}
                       onChange={change}
                       disabled={disabled}
                       rows={4}
@@ -816,28 +1483,21 @@ function FormTab({
                     field.field_type === "RADIO" ||
                     field.field_type === "YES_NO_NA" ? (
                     <SelectInput
-                      value={value}
+                      value={selectValue}
                       onChange={change}
                       disabled={disabled}
-                      options={(field.field_type === "YES_NO_NA"
-                        ? ["YES", "NO", "NA"]
-                        : (field.options ?? []).map(String)
-                      ).map((o) => ({ value: o, label: o }))}
+                      options={selectOptions.map((o) => ({ value: o, label: o }))}
                     />
-                  ) : field.field_type === "BOOLEAN" ? (
+                  ) : field.field_type === "BOOLEAN" ||
+                    field.field_type === "CHECKBOX" ? (
                     <Checkbox
-                      checked={value === "true" || value === "YES"}
+                      checked={
+                        strValue.toLowerCase() === "true" ||
+                        strValue.toUpperCase() === "YES"
+                      }
                       disabled={disabled}
-                      onChange={(checked) => change(checked ? "YES" : "NO")}
+                      onChange={(checked) => change(checked ? "Yes" : "No")}
                       label="Yes"
-                    />
-                  ) : field.field_type === "TABLE" ? (
-                    <TextArea
-                      value={value}
-                      onChange={change}
-                      disabled={disabled}
-                      rows={3}
-                      placeholder="One row per line"
                     />
                   ) : (
                     <TextInput
@@ -853,15 +1513,20 @@ function FormTab({
                                 ? "number"
                                 : field.field_type === "EMAIL"
                                   ? "email"
-                                  : "text"
+                                  : field.field_type === "PHONE"
+                                    ? "tel"
+                                    : "text"
                       }
-                      value={value}
+                      value={strValue}
                       onChange={change}
                       disabled={disabled}
                       placeholder={field.placeholder ?? undefined}
                     />
                   )}
 
+                  {missingKeys.has(key) && (
+                    <small className="field-error">Required or invalid value — please check this field.</small>
+                  )}
                   {bankSupplied && (
                     <small className="badge badge-bank-supplied">
                       Supplied by the client · correct it if it is wrong
@@ -875,7 +1540,8 @@ function FormTab({
             })}
           </div>
         </Card>
-      ))}
+        );
+      })}
 
       {!readOnly && (
         <div className="sticky-save">
@@ -884,12 +1550,14 @@ function FormTab({
               ? "Unsaved changes — every edit is audit logged."
               : "All changes saved."}
           </span>
-          <button className="secondary" onClick={onSave} disabled={saving}>
-            <Save /> {saving ? "Saving…" : "Save draft"}
-          </button>
-          <button className="primary" onClick={onSubmit} disabled={saving}>
-            <Send /> Submit for review
-          </button>
+          <div className="actions">
+            <button className="secondary" onClick={onSave} disabled={saving}>
+              <Save /> {saving ? "Saving…" : "Save draft"}
+            </button>
+            <button className="primary" onClick={onSubmit} disabled={saving}>
+              <Send /> {saving ? "Submitting…" : submitLabel}
+            </button>
+          </div>
         </div>
       )}
     </>
@@ -968,7 +1636,7 @@ function DocumentsTab({
         ) : !documents.data?.length ? (
           <Empty
             title="No evidence uploaded"
-            detail="Photographs must carry location tagging with a date and time stamp."
+            detail="Upload photos, ID proofs, or supporting documents from your computer."
           />
         ) : (
           <div className="table-scroll">
@@ -978,7 +1646,7 @@ function DocumentsTab({
                   <th>File</th>
                   <th>Category</th>
                   <th>Size</th>
-                  <th>Geo tag</th>
+                  <th>Location</th>
                   <th>Uploaded by</th>
                   <th>When</th>
                   <th aria-label="Actions" />
@@ -1391,13 +2059,22 @@ function AssignDialog({
   const [priority, setPriority] = useState("");
   const [notes, setNotes] = useState("");
 
+  useEffect(() => {
+    if (open) {
+      setAssignee("");
+      setDue("");
+      setPriority("");
+      setNotes("");
+    }
+  }, [open]);
+
   const staff = useQuery({
-    queryKey: ["staff", "status"],
+    queryKey: ["assignable-staff", "FIELD_INVESTIGATION"],
     enabled: open,
     queryFn: () =>
       api
-        .get<StaffStatus[]>("/staff/status", {
-          params: { staff_category: "FIELD" },
+        .get<AssignableStaff[]>("/cases/assignable-staff", {
+          params: { stage: "FIELD_INVESTIGATION" },
         })
         .then((r) => r.data),
   });
@@ -1423,7 +2100,7 @@ function AssignDialog({
       open={open}
       wide
       title="Assign case"
-      subtitle="Online investigators are listed first, lightest workload at the top."
+      subtitle="Eligible investigators are sorted with active and lightest workload first."
       onClose={onClose}
       footer={
         <>
@@ -1464,14 +2141,14 @@ function AssignDialog({
                 </span>
                 <span className="assignee-main">
                   <b>{s.full_name}</b>
-                  <small>
-                    {[s.base_city, s.base_state].filter(Boolean).join(", ") ||
-                      "No base location"}
-                  </small>
+                  <small>{s.roles.join(", ") || s.email}</small>
                 </span>
-                <Online online={s.is_online} label={s.status_label} />
+                <Online
+                  online={s.is_online}
+                  label={s.is_online ? "Active" : "Offline"}
+                />
                 <span className="assignee-load">
-                  <b>{s.open_cases}</b>
+                  <b>{s.active_cases}</b>
                   <small>open</small>
                 </span>
                 {s.id === current && <Status value="CURRENT" />}
@@ -1520,15 +2197,19 @@ function StatusDialog({
 }) {
   const toast = useToast();
   const [status, setStatus] = useState("");
-
-  // The dialog is mounted once and reopened, so the preset has to be applied
-  // each time rather than only as an initial value.
-  useEffect(() => {
-    if (open) setStatus(preset ?? "");
-  }, [open, preset]);
   const [comment, setComment] = useState("");
   const [outcome, setOutcome] = useState(currentOutcome ?? "");
   const [reportStatus, setReportStatus] = useState("");
+
+  // The dialog is mounted once and reopened, so preset and defaults sync on open.
+  useEffect(() => {
+    if (open) {
+      setStatus(preset ?? "");
+      setComment("");
+      setOutcome(currentOutcome ?? "");
+      setReportStatus("");
+    }
+  }, [open, preset, currentOutcome]);
 
   const needsOutcome = ["REPORT_SUBMITTED", "VERIFIED", "COMPLETED"].includes(
     status,
@@ -1625,18 +2306,32 @@ function StatusDialog({
 function ReviewDialog({
   open,
   caseId,
+  currentOutcome,
+  canComplete = false,
   onClose,
   onDone,
 }: {
   open: boolean;
   caseId: string;
+  currentOutcome?: string | null;
+  canComplete?: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
   const toast = useToast();
   const [approve, setApprove] = useState(true);
   const [comment, setComment] = useState("");
-  const [outcome, setOutcome] = useState("");
+  const [outcome, setOutcome] = useState(currentOutcome ?? "");
+  const [completeNow, setCompleteNow] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setApprove(true);
+      setComment("");
+      setOutcome(currentOutcome ?? "");
+      setCompleteNow(false);
+    }
+  }, [open, currentOutcome]);
 
   const review = useMutation({
     mutationFn: () =>
@@ -1644,9 +2339,11 @@ function ReviewDialog({
         approve,
         comment: comment || null,
         outcome: outcome || null,
+        complete: approve && canComplete && completeNow,
       }),
-    onSuccess: () => {
-      toast.success(approve ? "Case approved." : "Returned for correction.");
+    onSuccess: (response) => {
+      const msg = (response.data as { message?: string })?.message;
+      toast.success(msg || (approve ? "Case approved." : "Returned for correction."));
       onDone();
       onClose();
     },
@@ -1670,9 +2367,11 @@ function ReviewDialog({
           >
             {review.isPending
               ? "Saving…"
-              : approve
-                ? "Approve"
-                : "Return for correction"}
+              : approve && completeNow
+                ? "Approve & complete"
+                : approve
+                  ? "Approve"
+                  : "Return for correction"}
           </button>
         </>
       }
@@ -1691,13 +2390,22 @@ function ReviewDialog({
             />
           </Field>
           {approve && (
-            <Field label="Confirm outcome" hint="Leave blank to keep the investigator's outcome.">
+            <Field label="Confirm outcome" hint="Leave blank to keep the existing outcome.">
               <SelectInput
                 value={outcome}
                 onChange={setOutcome}
                 options={asOptions(OUTCOMES)}
               />
             </Field>
+          )}
+          {approve && canComplete && (
+            <div style={{ gridColumn: "1 / -1" }}>
+              <Checkbox
+                checked={completeNow}
+                onChange={setCompleteNow}
+                label="Also mark Completed immediately (final closure)"
+              />
+            </div>
           )}
           <Field
             label={approve ? "Comment" : "Reason for correction"}
@@ -1761,7 +2469,15 @@ function NoteDialog({
         </>
       }
     >
-      <Form onSubmit={() => add.mutate()}>
+      <Form
+        onSubmit={() => {
+          if (!body.trim()) {
+            toast.error("Please enter a note before saving.");
+            return;
+          }
+          add.mutate();
+        }}
+      >
         <Field label="Note" required span={2}>
           <TextArea value={body} onChange={setBody} rows={5} />
         </Field>
